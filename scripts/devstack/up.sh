@@ -838,6 +838,22 @@ set +e
 (cd "$DEVSTACK_DIR" && ./stack.sh)
 RC=$?
 set -e
+# vpnaas's OVN agent can lose its OVSDB lock race at start and exit, and
+# stack.sh's final service_check then fails a stack that is otherwise up.
+# Restart it, and clear RC only if every other enabled unit is running.
+if [[ $RC -ne 0 && $BACKEND == ovn ]] && has_feature net && ! sudo systemctl is-active --quiet devstack@q-ovn-vpn-agent.service; then
+    echo "up.sh: devstack@q-ovn-vpn-agent is down after stack.sh (rc=$RC); restarting it"
+    sudo systemctl restart devstack@q-ovn-vpn-agent.service || true
+    sleep 15
+    DOWN=$(systemctl list-unit-files 'devstack@*.service' --state=enabled --no-legend | awk '{print $1}' |
+        while read -r u; do sudo systemctl is-active --quiet "$u" || echo "$u"; done)
+    if [[ -z $DOWN ]]; then
+        echo "up.sh: all enabled devstack units are active again; treating stack.sh rc=$RC as ok"
+        RC=0
+    else
+        echo "up.sh: still down: $DOWN"
+    fi
+fi
 STACK_SECONDS=$(($(date +%s) - START))
 kill "$SAMPLER" 2>/dev/null || true
 SAMPLER=""

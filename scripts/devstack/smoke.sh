@@ -24,10 +24,22 @@ DEVSTACK_DIR=${DEVSTACK_DIR:-$PWD/devstack}
 KOC=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --log-dir) LOG_DIR=$2; shift 2 ;;
-        --devstack-dir) DEVSTACK_DIR=$2; shift 2 ;;
-        --koc) KOC=$2; shift 2 ;;
-        *) echo "smoke.sh: unknown argument: $1" >&2; exit 2 ;;
+        --log-dir)
+            LOG_DIR=$2
+            shift 2
+            ;;
+        --devstack-dir)
+            DEVSTACK_DIR=$2
+            shift 2
+            ;;
+        --koc)
+            KOC=$2
+            shift 2
+            ;;
+        *)
+            echo "smoke.sh: unknown argument: $1" >&2
+            exit 2
+            ;;
     esac
 done
 
@@ -56,9 +68,9 @@ check() {
     err=$("$@" 2>&1 >/dev/null)
     rc=$?
     if [[ $rc -eq 0 ]]; then
-        printf 'PASS %-40s %4ss\n' "$name" $(( $(date +%s) - start )) | tee -a "$OUT"
+        printf 'PASS %-40s %4ss\n' "$name" $(($(date +%s) - start)) | tee -a "$OUT"
     else
-        printf 'FAIL %-40s %4ss  %s\n' "$name" $(( $(date +%s) - start )) "$(grep -v -m1 '^WARNING: ' <<<"$err")" | tee -a "$OUT"
+        printf 'FAIL %-40s %4ss  %s\n' "$name" $(($(date +%s) - start)) "$(grep -v -m1 '^WARNING: ' <<<"$err")" | tee -a "$OUT"
         FAILED=1
     fi
 }
@@ -66,7 +78,7 @@ warn() { printf 'WARN %s\n' "$*" | tee -a "$OUT"; }
 
 # wait_for <seconds> <command...>: poll every 5s until the command succeeds.
 wait_for() {
-    local deadline=$(( $(date +%s) + $1 ))
+    local deadline=$(($(date +%s) + $1))
     shift
     until "$@"; do
         [[ $(date +%s) -lt $deadline ]] || return 1

@@ -54,18 +54,45 @@ DRY_RUN=false
 GHA=${GITHUB_ACTIONS:-false}
 
 usage() { sed -n '3,40p' "$0" | sed 's/^# \{0,1\}//'; }
-die() { echo "up.sh: $*" >&2; exit 2; }
+die() {
+    echo "up.sh: $*" >&2
+    exit 2
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --series) SERIES=$2; shift 2 ;;
-        --features) FEATURES=$2; shift 2 ;;
-        --dest) DEST=$2; shift 2 ;;
-        --log-dir) LOG_DIR=$2; shift 2 ;;
-        --devstack-dir) DEVSTACK_DIR=$2; shift 2 ;;
-        --gha) GHA=true; shift ;;
-        --dry-run) DRY_RUN=true; shift ;;
-        -h|--help) usage; exit 0 ;;
+        --series)
+            SERIES=$2
+            shift 2
+            ;;
+        --features)
+            FEATURES=$2
+            shift 2
+            ;;
+        --dest)
+            DEST=$2
+            shift 2
+            ;;
+        --log-dir)
+            LOG_DIR=$2
+            shift 2
+            ;;
+        --devstack-dir)
+            DEVSTACK_DIR=$2
+            shift 2
+            ;;
+        --gha)
+            GHA=true
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
         *) die "unknown argument: $1 (see --help)" ;;
     esac
 done
@@ -79,7 +106,7 @@ has_feature() { [[ ",$FEATURES," == *",$1,"* ]]; }
 # Release names map to the series number OpenStack's branches are named after.
 # Zed predates numbered series, so its branches are literally ".../zed".
 case "$SERIES" in
-    zed|2022.2) SERIES=zed ;;
+    zed | 2022.2) SERIES=zed ;;
     caracal) SERIES=2024.1 ;;
     epoxy) SERIES=2025.1 ;;
     flamingo) SERIES=2025.2 ;;
@@ -105,7 +132,10 @@ esac
 declare -A REFS=()
 ref_for() {
     local project=$1 refs ref
-    if [[ -n "${REFS[$project]:-}" ]]; then echo "${REFS[$project]}"; return; fi
+    if [[ -n "${REFS[$project]:-}" ]]; then
+        echo "${REFS[$project]}"
+        return
+    fi
     refs=$(git ls-remote --heads --tags "$GIT_BASE/openstack/$project") ||
         die "git ls-remote failed for $project"
     for ref in "refs/heads/stable/$SERIES" "refs/heads/unmaintained/$SERIES" "refs/tags/$SERIES-eol"; do
@@ -127,9 +157,9 @@ plugin() { # plugin <name>: an enable_plugin line pinned to the resolved ref
 # shellcheck disable=SC1091
 . /etc/os-release
 case "$SERIES" in
-    zed|2024.1) WANT_UBUNTU="22.04" ;;         # devstack: jammy only (zed also focal)
-    2025.1) WANT_UBUNTU="22.04 24.04" ;;       # jammy|noble
-    *) WANT_UBUNTU="24.04" ;;                  # 2026.x: noble (2026.2 also resolute)
+    zed | 2024.1) WANT_UBUNTU="22.04" ;; # devstack: jammy only (zed also focal)
+    2025.1) WANT_UBUNTU="22.04 24.04" ;; # jammy|noble
+    *) WANT_UBUNTU="24.04" ;;            # 2026.x: noble (2026.2 also resolute)
 esac
 if [[ "${ID:-}" != ubuntu || " $WANT_UBUNTU " != *" ${VERSION_ID:-} "* ]]; then
     msg="series $SERIES wants Ubuntu $WANT_UBUNTU, this host is ${PRETTY_NAME:-unknown}"
@@ -367,7 +397,10 @@ printf '%s\n' "$LOCAL_CONF" >"$DEVSTACK_DIR/local.conf"
 prefetch_cirros() {
     local version file url kind
     version=$(grep -m1 '^CIRROS_VERSION=' "$DEVSTACK_DIR/stackrc" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-    [[ -n $version ]] || { echo "up.sh: no CIRROS_VERSION in stackrc; leaving the fetch to stack.sh"; return 0; }
+    [[ -n $version ]] || {
+        echo "up.sh: no CIRROS_VERSION in stackrc; leaving the fetch to stack.sh"
+        return 0
+    }
     mkdir -p "$DEVSTACK_DIR/files"
     for kind in "$@"; do
         file=cirros-$version-$(uname -m)-$kind
@@ -404,10 +437,10 @@ set +e
 (cd "$DEVSTACK_DIR" && ./stack.sh)
 RC=$?
 set -e
-STACK_SECONDS=$(( $(date +%s) - START ))
+STACK_SECONDS=$(($(date +%s) - START))
 kill $SAMPLER 2>/dev/null || true
 MEM_PEAK=$(sort -n "$LOG_DIR/mem.samples" | tail -1)
-DISK_DELTA=$(( $(disk_used_mb) - DISK_BEFORE ))
+DISK_DELTA=$(($(disk_used_mb) - DISK_BEFORE))
 
 # --- fixtures for the tests ----------------------------------------------------
 
@@ -425,7 +458,10 @@ if [[ $RC -eq 0 ]]; then
             echo "KOC_FT_IMAGE=$(openstack image list -f value -c Name | grep -m1 -i "cirros.*-disk")"
             # S3 goes to swift's proxy through the s3api middleware, with EC2
             # credentials keystone mints for the admin user.
-            { read -r ACCESS; read -r SECRET; } < <(openstack ec2 credentials create -f value -c access -c secret)
+            {
+                read -r ACCESS
+                read -r SECRET
+            } < <(openstack ec2 credentials create -f value -c access -c secret)
             echo "AWS_ENDPOINT_URL=http://${SERVICE_HOST:-127.0.0.1}:8080"
             echo "AWS_ACCESS_KEY_ID=$ACCESS"
             echo "AWS_SECRET_ACCESS_KEY=$SECRET"

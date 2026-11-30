@@ -19,9 +19,18 @@ LOG_DIR=${LOG_DIR:-$PWD/devstack-logs}
 DEVSTACK_DIR=${DEVSTACK_DIR:-$PWD/devstack}
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --log-dir) LOG_DIR=$2; shift 2 ;;
-        --devstack-dir) DEVSTACK_DIR=$2; shift 2 ;;
-        *) echo "collect-logs.sh: unknown argument: $1" >&2; exit 2 ;;
+        --log-dir)
+            LOG_DIR=$2
+            shift 2
+            ;;
+        --devstack-dir)
+            DEVSTACK_DIR=$2
+            shift 2
+            ;;
+        *)
+            echo "collect-logs.sh: unknown argument: $1" >&2
+            exit 2
+            ;;
     esac
 done
 mkdir -p "$LOG_DIR/units"

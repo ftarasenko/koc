@@ -59,8 +59,8 @@ jobs:
         # noble is what it was verified on).
         #
         # auth is the credential path the test suites run under (KOC_FT_AUTH).
-        # env openrc and clouds.yaml are both how operators run koc, so each
-        # takes two cells; the auth tests cover every path on every cell.
+        # Exercise both operator paths (openrc and clouds.yaml) across the
+        # matrix. The auth tests cover every path on every cell.
         include:
           - series: zed
             os: ubuntu-22.04
@@ -71,9 +71,14 @@ jobs:
           - series: epoxy
             os: ubuntu-24.04
             auth: clouds
+          - series: gazpacho
+            os: ubuntu-24.04
+            auth: clouds
+            lb: true
           - series: latest
             os: ubuntu-24.04
             auth: clouds
+            lb: true
     steps:
       # Outside the checkout, so nothing devstack writes can dirty the tree.
       # (The runner context is not available in a job-level env: block.)
@@ -119,7 +124,13 @@ jobs:
         timeout-minutes: 40
         env:
           SERIES: ${{ matrix.series }}
-        run: scripts/devstack/up.sh --series "$SERIES" --gha --log-dir "$LOG_DIR" --devstack-dir "$DEVSTACK_DIR"
+          ENABLE_LB: ${{ matrix.lb || false }}
+        run: |
+          options=()
+          if [[ "$ENABLE_LB" == true ]]; then
+            options+=(--features core,net,dns,ironic,keymanager,lb)
+          fi
+          scripts/devstack/up.sh --series "$SERIES" --gha --log-dir "$LOG_DIR" --devstack-dir "$DEVSTACK_DIR" "${options[@]}"
 
       - name: Smoke
         timeout-minutes: 15

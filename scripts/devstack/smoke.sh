@@ -7,7 +7,7 @@
 #
 #   scripts/devstack/smoke.sh [--log-dir DIR] [--koc PATH] [--devstack-dir DIR]
 #
-# Reads KOC_FT_FEATURES, KOC_FT_EXCLUDE (comma-separated swift, bgpvpn, taas
+# Reads KOC_FT_FEATURES, KOC_FT_EXCLUDE (comma-separated swift, bgpvpn, taas, vpnaas
 # left out of the stack) and the S3 credentials from <log-dir>/functional.env.
 # Writes <log-dir>/smoke.txt (one PASS/FAIL/WARN line per check, with seconds)
 # and <log-dir>/extensions.txt (every neutron extension alias). Exits non-zero

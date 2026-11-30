@@ -71,6 +71,9 @@ jobs:
           - series: epoxy
             os: ubuntu-24.04
             auth: clouds
+            # neutron-ovn-vpn-agent on 2025.1 loses its OVSDB lock at start
+            # and exits; stack.sh then fails. Left out of this cell only.
+            exclude: vpnaas
           - series: gazpacho
             os: ubuntu-24.04
             auth: clouds
@@ -125,10 +128,14 @@ jobs:
         env:
           SERIES: ${{ matrix.series }}
           ENABLE_LB: ${{ matrix.lb || false }}
+          EXCLUDE: ${{ matrix.exclude || '' }}
         run: |
+          features=core,net,dns,ironic,keymanager
+          if [[ "$ENABLE_LB" == true ]]; then features+=,lb; fi
+          if [[ -n "$EXCLUDE" ]]; then features+=",-$EXCLUDE"; fi
           options=()
-          if [[ "$ENABLE_LB" == true ]]; then
-            options+=(--features core,net,dns,ironic,keymanager,lb)
+          if [[ "$features" != core,net,dns,ironic,keymanager ]]; then
+            options+=(--features "$features")
           fi
           scripts/devstack/up.sh --series "$SERIES" --gha --log-dir "$LOG_DIR" --devstack-dir "$DEVSTACK_DIR" "${options[@]}"
 

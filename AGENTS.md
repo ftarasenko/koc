@@ -716,7 +716,7 @@ being quietly weakened by a check that happens to need a proxy.
   `--public-range`, `--volume-size`, `--host-ip`) plus env only (`LIBS_FROM_GIT`,
   `LIBVIRT_TYPE`, `DEVSTACK_*_PASSWORD`, `DEVSTACK_SWIFT_HASH`); with none of them
   the config is the one it always wrote. Features are `core,net,dns,ironic,keymanager,lb`
-  plus exclusions `-swift`, `-bgpvpn`, `-taas`, recorded as `KOC_FT_EXCLUDE` in
+  plus exclusions `-swift`, `-bgpvpn`, `-taas`, `-vpnaas`, recorded as `KOC_FT_EXCLUDE` in
   `functional.env` (the functional tests skip what is left out). `lb` is Octavia
   with OVN as its only provider (2025.1 or newer). A refs file is parsed as data;
   `refs.txt` is `<project> <ref> <commit>`, no URLs. A change to a flag, env name or

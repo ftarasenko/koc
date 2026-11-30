@@ -176,6 +176,9 @@ func TestServerLifecycle(t *testing.T) {
 	snap := uniq("snap")
 	r.ok(t, "server", "image", "create", id, "--name", snap, "--wait")
 	t.Cleanup(func() { r.run(t, "image", "delete", snap) })
+	// --wait returns when glance says active; nova clears image_uploading a
+	// moment later, and rebuild in that window is its 409.
+	settle(t, r, id, "ACTIVE")
 	r.ok(t, "server", "rebuild", id, "--image", c.Image)
 	settle(t, r, id, "ACTIVE")
 

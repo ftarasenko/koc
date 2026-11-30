@@ -50,6 +50,9 @@ import (
 type cloud struct {
 	Series   series
 	Features map[string]bool
+	// Excluded names what up.sh left out of the stack (KOC_FT_EXCLUDE): swift,
+	// bgpvpn, taas.
+	Excluded map[string]bool
 	Backend  string // "ovs" or "ovn"
 	Image    string
 	// Cloud is the clouds.yaml entry up.sh points OS_CLOUD at.
@@ -121,6 +124,7 @@ func loadEnv(path string) (*cloud, error) {
 	}
 	c := &cloud{
 		Features: map[string]bool{},
+		Excluded: map[string]bool{},
 		Backend:  kv["KOC_FT_BACKEND"],
 		Image:    kv["KOC_FT_IMAGE"],
 		Cloud:    kv["OS_CLOUD"],
@@ -132,6 +136,11 @@ func loadEnv(path string) (*cloud, error) {
 	for _, f := range strings.Split(kv["KOC_FT_FEATURES"], ",") {
 		if f = strings.TrimSpace(f); f != "" {
 			c.Features[f] = true
+		}
+	}
+	for _, f := range strings.Split(kv["KOC_FT_EXCLUDE"], ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			c.Excluded[f] = true
 		}
 	}
 	for k, v := range kv {
@@ -260,6 +269,14 @@ func requireFeature(t *testing.T, f string) {
 	t.Helper()
 	if !ft(t).Features[f] {
 		t.Skipf("devstack stacked without the %q feature", f)
+	}
+}
+
+// requireIncluded skips a test whose service up.sh left out of the stack.
+func requireIncluded(t *testing.T, what string) {
+	t.Helper()
+	if ft(t).Excluded[what] {
+		t.Skipf("devstack stacked without %s", what)
 	}
 }
 

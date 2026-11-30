@@ -7,7 +7,8 @@
 #
 #   scripts/devstack/smoke.sh [--log-dir DIR] [--koc PATH] [--devstack-dir DIR]
 #
-# Reads KOC_FT_FEATURES and the S3 credentials from <log-dir>/functional.env.
+# Reads KOC_FT_FEATURES, KOC_FT_EXCLUDE (comma-separated swift, bgpvpn, taas
+# left out of the stack) and the S3 credentials from <log-dir>/functional.env.
 # Writes <log-dir>/smoke.txt (one PASS/FAIL/WARN line per check, with seconds)
 # and <log-dir>/extensions.txt (every neutron extension alias). Exits non-zero
 # if any check FAILs; a WARN is an expected per-release absence (tap-mirror
@@ -24,10 +25,22 @@ DEVSTACK_DIR=${DEVSTACK_DIR:-$PWD/devstack}
 KOC=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --log-dir) LOG_DIR=$2; shift 2 ;;
-        --devstack-dir) DEVSTACK_DIR=$2; shift 2 ;;
-        --koc) KOC=$2; shift 2 ;;
-        *) echo "smoke.sh: unknown argument: $1" >&2; exit 2 ;;
+        --log-dir)
+            LOG_DIR=$2
+            shift 2
+            ;;
+        --devstack-dir)
+            DEVSTACK_DIR=$2
+            shift 2
+            ;;
+        --koc)
+            KOC=$2
+            shift 2
+            ;;
+        *)
+            echo "smoke.sh: unknown argument: $1" >&2
+            exit 2
+            ;;
     esac
 done
 
@@ -42,7 +55,9 @@ set -u
 # Every OS_* the openrc exported, for the checks that must run from
 # clouds.yaml alone (env --unset each).
 mapfile -t OPENRC_VARS < <(compgen -e | grep '^OS_')
+KOC_FT_EXCLUDE=${KOC_FT_EXCLUDE:-}
 has_feature() { [[ ",$KOC_FT_FEATURES," == *",$1,"* ]]; }
+excluded() { [[ ",$KOC_FT_EXCLUDE," == *",$1,"* ]]; }
 
 OUT="$LOG_DIR/smoke.txt"
 : >"$OUT"
@@ -56,9 +71,9 @@ check() {
     err=$("$@" 2>&1 >/dev/null)
     rc=$?
     if [[ $rc -eq 0 ]]; then
-        printf 'PASS %-40s %4ss\n' "$name" $(( $(date +%s) - start )) | tee -a "$OUT"
+        printf 'PASS %-40s %4ss\n' "$name" $(($(date +%s) - start)) | tee -a "$OUT"
     else
-        printf 'FAIL %-40s %4ss  %s\n' "$name" $(( $(date +%s) - start )) "$(grep -v -m1 '^WARNING: ' <<<"$err")" | tee -a "$OUT"
+        printf 'FAIL %-40s %4ss  %s\n' "$name" $(($(date +%s) - start)) "$(grep -v -m1 '^WARNING: ' <<<"$err")" | tee -a "$OUT"
         FAILED=1
     fi
 }
@@ -66,7 +81,7 @@ warn() { printf 'WARN %s\n' "$*" | tee -a "$OUT"; }
 
 # wait_for <seconds> <command...>: poll every 5s until the command succeeds.
 wait_for() {
-    local deadline=$(( $(date +%s) + $1 ))
+    local deadline=$(($(date +%s) + $1))
     shift
     until "$@"; do
         [[ $(date +%s) -lt $deadline ]] || return 1
@@ -98,8 +113,10 @@ boot_server() {
 make_volume() {
     openstack volume create --size 1 ft-smoke >/dev/null && wait_for 300 volume_available
 }
-volume_services_up() {
-    [[ $(openstack volume service list -f value -c Binary -c State | grep -c ' up$') -ge 3 ]]
+volume_services_up() { # scheduler, volume and (with swift) backup
+    local want=3
+    if excluded swift; then want=2; fi
+    [[ $(openstack volume service list -f value -c Binary -c State | grep -c ' up$') -ge $want ]]
 }
 s3_list() { # ListBuckets via swift's s3api, signed with the EC2 credentials
     # Stdlib SigV4 rather than curl --aws-sigv4: jammy's curl 7.81 omits the
@@ -133,20 +150,26 @@ PY
 if has_feature core; then
     # block-storage, not volumev3: devstack registers only block-storage from
     # 2025.1 (both before).
-    for t in compute image block-storage placement object-store; do check "catalog: $t" catalog_has "$t"; done
-    check "cinder scheduler, volume and backup up" volume_services_up
+    for t in compute image block-storage placement; do check "catalog: $t" catalog_has "$t"; done
+    if ! excluded swift; then check "catalog: object-store" catalog_has object-store; fi
+    check "cinder services up" volume_services_up
     check "server boots to ACTIVE" boot_server
     openstack server delete --wait ft-smoke >/dev/null 2>&1
     check "volume becomes available" make_volume
     openstack volume delete ft-smoke >/dev/null 2>&1
-    check "s3api ListBuckets" s3_list
+    if ! excluded swift; then check "s3api ListBuckets" s3_list; fi
 fi
 
 # --- net -------------------------------------------------------------------------
 
 if has_feature net; then
-    for e in qos trunk segment bgp bgpvpn vpnaas fwaas_v2 taas; do check "extension: $e" extension "$e"; done
-    if extension tap-mirror; then echo "PASS extension: tap-mirror" | tee -a "$OUT"; else warn "extension: tap-mirror absent (expected before 2025.1)"; fi
+    for e in qos trunk segment bgp bgpvpn vpnaas fwaas_v2 taas; do
+        if excluded "$e"; then continue; fi
+        check "extension: $e" extension "$e"
+    done
+    if ! excluded taas; then
+        if extension tap-mirror; then echo "PASS extension: tap-mirror" | tee -a "$OUT"; else warn "extension: tap-mirror absent (expected before 2025.1)"; fi
+    fi
 fi
 
 # --- dns -------------------------------------------------------------------------
@@ -166,6 +189,37 @@ fi
 # Catalog only: python-barbicanclient may not be installed, and koc's own
 # secret round trip is the Go suite's.
 if has_feature keymanager; then check "catalog: key-manager" catalog_has key-manager; fi
+
+# --- lb --------------------------------------------------------------------------
+
+# Octavia with OVN as its only provider: no amphora, so a load balancer is
+# ACTIVE in seconds. It is created with no provider given, so the default is
+# what gets proven, and the OVN provider takes only L4 (TCP, SOURCE_IP_PORT,
+# TCP monitors).
+lb_field() { openstack loadbalancer show ft-smoke -f value -c "$1"; }
+lb_active() { [[ "$(lb_field provisioning_status)" == ACTIVE ]]; }
+lb_gone() { ! openstack loadbalancer show ft-smoke >/dev/null 2>&1; }
+lb_ovn_default() {
+    openstack loadbalancer provider list -f value -c name | grep -qx ovn &&
+        [[ $(openstack loadbalancer provider list -f value -c name | wc -l) -eq 1 ]]
+}
+lb_round_trip() {
+    openstack loadbalancer create --name ft-smoke --vip-subnet-id private-subnet >/dev/null &&
+        wait_for 300 lb_active && [[ "$(lb_field provider)" == ovn ]] &&
+        openstack loadbalancer listener create --name ft-smoke --protocol TCP --protocol-port 80 ft-smoke >/dev/null &&
+        wait_for 120 lb_active &&
+        openstack loadbalancer pool create --name ft-smoke --lb-algorithm SOURCE_IP_PORT --listener ft-smoke --protocol TCP >/dev/null &&
+        wait_for 120 lb_active &&
+        openstack loadbalancer healthmonitor create --name ft-smoke --delay 5 --timeout 3 --max-retries 3 --type TCP ft-smoke >/dev/null &&
+        wait_for 120 lb_active
+}
+if has_feature lb; then
+    check "catalog: load-balancer" catalog_has load-balancer
+    check "octavia: ovn is the only provider" lb_ovn_default
+    check "load balancer, listener, pool, monitor" lb_round_trip
+    openstack loadbalancer delete --cascade --wait ft-smoke >/dev/null 2>&1
+    check "load balancer deleted" lb_gone
+fi
 
 # --- ironic ----------------------------------------------------------------------
 
@@ -205,8 +259,9 @@ if [[ -n "$KOC" ]]; then
         check "koc server list" koc server list
         check "koc volume list" koc volume list
         check "koc image list" koc image list
-        check "koc s3 bucket list" koc s3 bucket list
+        if ! excluded swift; then check "koc s3 bucket list" koc s3 bucket list; fi
     fi
+    if has_feature lb; then check "koc loadbalancer list" koc loadbalancer list; fi
     if has_feature dns; then check "koc zone list" koc zone list; fi
     if has_feature keymanager; then check "koc secret list" koc secret list; fi
     if has_feature ironic; then

@@ -3,10 +3,19 @@ package vaultcli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"github.com/ftarasenko/koc/internal/auth"
 	"github.com/ftarasenko/koc/internal/output"
 	"github.com/ftarasenko/koc/internal/vault"
 )
@@ -97,6 +106,10 @@ func TestParseImportReport_Rejections(t *testing.T) {
 			true, "not a JSON secret"},
 		"duplicate": {`<testsuite><testcase classname="vault.kv" name="a/b"><system-out>{"k":"v"}</system-out></testcase>` +
 			`<testcase classname="vault.kv" name="a/b"><system-out>{"k":"v"}</system-out></testcase></testsuite>`, true, "twice"},
+		"ssl after whole secret": {`<testsuite><testcase classname="vault.kv" name="a/b"><system-out>{"k":"v"}</system-out></testcase>` +
+			`<testcase classname="vault.kv.ssl" name="a/b:k"><system-out>x</system-out></testcase></testsuite>`, true, "both a whole secret"},
+		"ssl key twice": {`<testsuite><testcase classname="vault.kv.ssl" name="a/b:k"><system-out>x</system-out></testcase>` +
+			`<testcase classname="vault.kv.ssl" name="a/b:k"><system-out>y</system-out></testcase></testsuite>`, true, "twice"},
 		"bad ssl name": {`<testsuite><testcase classname="vault.kv.ssl" name="nocolon"><system-out>x</system-out></testcase></testsuite>`,
 			true, "<path>:<key>"},
 	}
@@ -301,5 +314,128 @@ func TestRunKVImport_UnknownColumnWritesNothing(t *testing.T) {
 	}
 	if len(writes) != 0 {
 		t.Errorf("wrote before failing: %v", writes)
+	}
+}
+
+// importCmd builds "kv import" against a destination Vault fixture.
+func importCmd(t *testing.T, args ...string) (*cobra.Command, map[string]map[string]any, *bytes.Buffer) {
+	t.Helper()
+	auth.ResetBadEnvForTest()
+	t.Cleanup(auth.ResetBadEnvForTest)
+	srv, writes := dstVaultFixture(t)
+	a := &auth.Options{VaultAddr: srv.URL, VaultToken: "dst-token", VaultKVMount: "dst_kv"}
+	cmd := newKVImportCommand(a, csvOpts())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(args)
+	return cmd, writes, &out
+}
+
+func writeLegacy(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "report.xml")
+	if err := os.WriteFile(p, []byte(legacyXML()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestKVImportCommand_FileWithRemap(t *testing.T) {
+	cmd, writes, out := importCmd(t, writeLegacy(t), "--allow-plaintext", "--src-prefix", "/old/", "--dst-prefix", "new")
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := writes["new/dev/openrc"]["OS_PASSWORD"]; got != "s3cret" {
+		t.Errorf("openrc password = %v (writes %v)", got, writes)
+	}
+	if !strings.Contains(out.String(), "old/dev/openrc,new/dev/openrc,2,written") {
+		t.Errorf("table:\n%s", out.String())
+	}
+}
+
+func TestKVImportCommand_Stdin(t *testing.T) {
+	cmd, writes, _ := importCmd(t, "-", "--allow-plaintext", "--src-prefix", "old", "--dry-run")
+	cmd.SetIn(strings.NewReader(legacyXML()))
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) != 0 {
+		t.Errorf("a dry run wrote %v", writes)
+	}
+}
+
+func TestKVImportCommand_Identity(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := filepath.Join(t.TempDir(), "id.pem")
+	if err := os.WriteFile(id, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, writes, _ := importCmd(t, writeLegacy(t), "--identity", id, "--allow-plaintext", "--src-prefix", "old")
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) != 2 {
+		t.Errorf("writes = %v", writes)
+	}
+}
+
+func TestKVImportCommand_Errors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "nope")
+	notPEM := filepath.Join(t.TempDir(), "id.pem")
+	if err := os.WriteFile(notPEM, []byte("not a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing report", []string{missing}, "opening"},
+		{"missing identity", []string{writeLegacy(t), "-i", missing}, "--identity"},
+		{"identity not PEM", []string{writeLegacy(t), "-i", notPEM}, "not PEM"},
+		{"cleartext without consent", []string{writeLegacy(t)}, "allow-plaintext"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, writes, _ := importCmd(t, tc.args...)
+			err := cmd.ExecuteContext(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if len(writes) != 0 {
+				t.Errorf("wrote %v", writes)
+			}
+		})
+	}
+}
+
+func TestKVImportCommand_BadOutputFormat(t *testing.T) {
+	srv, _ := dstVaultFixture(t)
+	a := &auth.Options{VaultAddr: srv.URL, VaultToken: "dst-token", VaultKVMount: "dst_kv"}
+	cmd := newKVImportCommand(a, &output.Options{Format: "bogus"})
+	cmd.SetArgs([]string{writeLegacy(t), "--allow-plaintext"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.ExecuteContext(context.Background()); err == nil {
+		t.Fatal("want an output-format error")
+	}
+}
+
+func TestParseImportReport_SSLFailureIsUnreadable(t *testing.T) {
+	rep, err := parseImportReport(strings.NewReader(
+		`<testsuite><testcase classname="vault.kv.ssl" name="a/b:k"><failure message="x"/></testcase></testsuite>`), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.unreadable) != 1 || rep.unreadable[0] != "a/b:k" {
+		t.Errorf("unreadable = %v", rep.unreadable)
 	}
 }

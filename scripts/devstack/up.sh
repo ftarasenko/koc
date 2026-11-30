@@ -8,7 +8,7 @@
 # locally is byte-for-byte the config CI runs.
 #
 #   scripts/devstack/up.sh --series <zed|caracal|epoxy|latest|YYYY.N> \
-#       [--features core,net,dns,ironic,keymanager,lb[,-swift][,-bgpvpn][,-taas]] \
+#       [--features core,net,dns,ironic,keymanager,lb[,-swift][,-bgpvpn][,-taas][,-vpnaas]] \
 #       [--refs-file FILE] [--git-base URL] [--pip-index URL] \
 #       [--public-range CIDR] [--volume-size SIZE] [--host-ip IP] \
 #       [--dest DIR] [--log-dir DIR] [--devstack-dir DIR] [--dry-run]
@@ -35,6 +35,7 @@
 #            swift), no S3 credentials in functional.env
 #   -bgpvpn  with net: no networking-bgpvpn
 #   -taas    with net: no tap-as-a-service
+#   -vpnaas  with net: no neutron-vpnaas, and under OVN no q-ovn-vpn-agent
 #
 # Neutron backend by series: ML2/OVS through 2024.1, where fwaas, vpnaas and
 # bgp dynamic routing need the L3 agent; ML2/OVN, devstack's default, from
@@ -230,14 +231,14 @@ join_csv() {
     echo "$*"
 }
 KNOWN_FEATURES=" core net dns ironic keymanager lb "
-KNOWN_EXCLUSIONS=" swift bgpvpn taas "
+KNOWN_EXCLUSIONS=" swift bgpvpn taas vpnaas "
 EXCLUDE=""
 parse_features() {
     local item items=() keep=() drop=()
     IFS=, read -ra items <<<"$FEATURES"
     for item in ${items[@]+"${items[@]}"}; do
         if [[ $item == -* ]]; then
-            [[ $KNOWN_EXCLUSIONS == *" ${item#-} "* ]] || die "unknown exclusion: $item (swift, bgpvpn, taas)"
+            [[ $KNOWN_EXCLUSIONS == *" ${item#-} "* ]] || die "unknown exclusion: $item (swift, bgpvpn, taas, vpnaas)"
             drop+=("${item#-}")
         else
             [[ $KNOWN_FEATURES == *" $item "* ]] || die "unknown feature: $item (core, net, dns, ironic, keymanager, lb)"
@@ -254,7 +255,7 @@ excluded() { [[ ",$EXCLUDE," == *",$1,"* ]]; }
 # Swift, its S3 API and the cinder backup that stores into it.
 has_swift() { has_feature core && ! excluded swift; }
 if excluded swift && ! has_feature core; then echo "up.sh: warning: -swift has no effect without core" >&2; fi
-if { excluded bgpvpn || excluded taas; } && ! has_feature net; then echo "up.sh: warning: -bgpvpn and -taas have no effect without net" >&2; fi
+if { excluded bgpvpn || excluded taas || excluded vpnaas; } && ! has_feature net; then echo "up.sh: warning: -bgpvpn, -taas and -vpnaas have no effect without net" >&2; fi
 
 # --- series → release name and the devstack branch it lives on -------------
 
@@ -447,7 +448,8 @@ if has_feature core; then CORE_PROJECTS+=(nova placement cinder); fi
 if has_swift; then CORE_PROJECTS+=(swift); fi
 NEEDED+=("${CORE_PROJECTS[@]}")
 if has_feature net; then
-    NEEDED+=(neutron neutron-dynamic-routing neutron-vpnaas neutron-fwaas)
+    NEEDED+=(neutron neutron-dynamic-routing neutron-fwaas)
+    excluded vpnaas || NEEDED+=(neutron-vpnaas)
     excluded bgpvpn || NEEDED+=(networking-bgpvpn)
     excluded taas || NEEDED+=(tap-as-a-service)
 fi
@@ -608,14 +610,14 @@ enable_service q-qos q-trunk q-metering neutron-segments neutron-port-forwarding
 $(plugin neutron-dynamic-routing)
 EOF
         if ! excluded bgpvpn; then plugin networking-bgpvpn; fi
-        plugin neutron-vpnaas
+        if ! excluded vpnaas; then plugin neutron-vpnaas; fi
         plugin neutron-fwaas
         if ! excluded taas; then
             plugin tap-as-a-service
             echo "enable_service taas tap_mirror"
         fi
         # Under OVN, IPsec runs in vpnaas's own agent instead of the L3 agent.
-        if [[ $BACKEND == ovn ]]; then echo "enable_service q-ovn-vpn-agent"; fi
+        if [[ $BACKEND == ovn ]] && ! excluded vpnaas; then echo "enable_service q-ovn-vpn-agent"; fi
     fi
 
     if has_feature dns; then
@@ -841,7 +843,7 @@ set -e
 # vpnaas's OVN agent can lose its OVSDB lock race at start and exit, and
 # stack.sh's final service_check then fails a stack that is otherwise up.
 # Restart it, and clear RC only if every other enabled unit is running.
-if [[ $RC -ne 0 && $BACKEND == ovn ]] && has_feature net && ! sudo systemctl is-active --quiet devstack@q-ovn-vpn-agent.service; then
+if [[ $RC -ne 0 && $BACKEND == ovn ]] && has_feature net && ! excluded vpnaas && ! sudo systemctl is-active --quiet devstack@q-ovn-vpn-agent.service; then
     echo "up.sh: devstack@q-ovn-vpn-agent is down after stack.sh (rc=$RC); restarting it"
     sudo systemctl restart devstack@q-ovn-vpn-agent.service || true
     sleep 15

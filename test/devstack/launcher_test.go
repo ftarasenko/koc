@@ -187,6 +187,15 @@ func TestExclusions(t *testing.T) {
 	contains(t, "local.conf", r.conf, "enable_plugin networking-bgpvpn", "s-proxy s3api c-bak", "SWIFT_BRANCH=stable/2024.1")
 	lacks(t, "local.conf", r.conf, "enable_plugin tap-as-a-service", "enable_service taas", "disable_service c-bak")
 
+	// -vpnaas drops the plugin and, under OVN, its agent; the other plugins stay.
+	r = must(t, f.dryRun(t, scriptPath(t), opts{args: []string{"--series", "2025.1", "--features", "core,net,-vpnaas"}}))
+	lacks(t, "local.conf", r.conf, "enable_plugin neutron-vpnaas", "q-ovn-vpn-agent")
+	lacks(t, "refs.txt", r.refs, "neutron-vpnaas")
+	contains(t, "local.conf", r.conf, "enable_plugin neutron-fwaas", "enable_plugin networking-bgpvpn", "enable_plugin tap-as-a-service")
+	contains(t, "stdout", r.stdout, "exclude vpnaas")
+	r = must(t, f.dryRun(t, scriptPath(t), opts{args: []string{"--series", "2025.1", "--features", "core,net"}}))
+	contains(t, "local.conf", r.conf, "enable_plugin neutron-vpnaas", "enable_service q-ovn-vpn-agent")
+
 	// An exclusion for a feature that is off only warns.
 	r = must(t, f.dryRun(t, scriptPath(t), opts{args: []string{"--series", "2025.1", "--features", "dns,-swift"}}))
 	contains(t, "stderr", r.stderr, "-swift has no effect without core")

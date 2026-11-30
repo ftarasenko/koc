@@ -51,7 +51,7 @@ type cloud struct {
 	Series   series
 	Features map[string]bool
 	// Excluded names what up.sh left out of the stack (KOC_FT_EXCLUDE): swift,
-	// bgpvpn, taas.
+	// bgpvpn, taas, vpnaas.
 	Excluded map[string]bool
 	Backend  string // "ovs" or "ovn"
 	Image    string

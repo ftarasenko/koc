@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 )
 
@@ -23,6 +22,10 @@ func TestRealRunOutputs(t *testing.T) {
 			t.Skipf("needs %s", tool)
 		}
 	}
+	// The script needs GNU df (--output); a busybox image has neither.
+	if err := exec.CommandContext(t.Context(), "df", "-B1M", "--output=used", "/").Run(); err != nil {
+		t.Skipf("needs GNU df: %v", err)
+	}
 	f := newFixture(t)
 	bin := t.TempDir()
 	fake := `#!/bin/sh
@@ -37,11 +40,11 @@ esac
 	path := bin + ":" + os.Getenv("PATH")
 
 	for _, tc := range []struct {
-		name, features string
-		swift          bool
+		name, features, exclude string
+		swift                   bool
 	}{
-		{"with swift", "core", true},
-		{"without swift", "core,-swift", false},
+		{"with swift", "core", "", true},
+		{"without swift", "core,-swift", "swift", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -84,7 +87,7 @@ esac
 			if err != nil {
 				t.Fatal(err)
 			}
-			contains(t, "bringup.json", string(bj), `"stack_rc": 0`, `"exclude": "`+strings.TrimPrefix(tc.features, "core,-")+`"`)
+			contains(t, "bringup.json", string(bj), `"stack_rc": 0`, `"exclude": "`+tc.exclude+`"`)
 		})
 	}
 }

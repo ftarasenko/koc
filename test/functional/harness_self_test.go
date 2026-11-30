@@ -32,6 +32,7 @@ func TestLoadEnv(t *testing.T) {
 	p := writeFile(t, dir, "functional.env", `OS_CLOUD=devstack-admin
 KOC_FT_SERIES=2025.1
 KOC_FT_FEATURES=core,net,dns
+KOC_FT_EXCLUDE=swift, taas
 KOC_FT_BACKEND=ovn
 KOC_FT_IMAGE=cirros-0.6.3-x86_64-disk
 AWS_ENDPOINT_URL=http://192.0.2.10:8080
@@ -48,6 +49,9 @@ AWS_SECRET_ACCESS_KEY=abc=def
 	}
 	if !c.Features["dns"] || c.Features["baremetal"] {
 		t.Errorf("features = %v", c.Features)
+	}
+	if !c.Excluded["swift"] || !c.Excluded["taas"] || c.Excluded["bgpvpn"] {
+		t.Errorf("excluded = %v", c.Excluded)
 	}
 	// A value keeps everything after the first "=".
 	if !slices.Contains(c.S3, "AWS_SECRET_ACCESS_KEY=abc=def") {
@@ -150,7 +154,7 @@ func TestGates(t *testing.T) {
 	if env != nil {
 		t.Skip("gate self-test runs only without a cloud")
 	}
-	env = &cloud{Series: series{2024, 1}, Backend: "ovs", Features: map[string]bool{"net": true}}
+	env = &cloud{Series: series{2024, 1}, Backend: "ovs", Features: map[string]bool{"net": true}, Excluded: map[string]bool{"swift": true}}
 	t.Cleanup(func() { env = nil })
 	extOnce.Do(func() { extSet = map[string]bool{"trunk": true} })
 
@@ -161,6 +165,8 @@ func TestGates(t *testing.T) {
 	}{
 		{"feature present", func(t *testing.T) { requireFeature(t, "net") }, true},
 		{"feature absent", func(t *testing.T) { requireFeature(t, "dns") }, false},
+		{"service left in", func(t *testing.T) { requireIncluded(t, "taas") }, true},
+		{"service left out", func(t *testing.T) { requireIncluded(t, "swift") }, false},
 		{"series reached", func(t *testing.T) { requireSeries(t, "2024.1") }, true},
 		{"series not reached", func(t *testing.T) { requireSeries(t, "2025.1") }, false},
 		{"backend matches", func(t *testing.T) { requireBackend(t, "ovs") }, true},

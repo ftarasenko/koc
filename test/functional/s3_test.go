@@ -52,6 +52,7 @@ func hasKey(keys []string, suffix string) bool {
 func TestS3Buckets(t *testing.T) {
 	c := ft(t)
 	requireFeature(t, "core")
+	requireIncluded(t, "swift")
 	r := s3Runner(t, c)
 
 	b := newBucket(t, r)
@@ -78,6 +79,7 @@ func TestS3Buckets(t *testing.T) {
 func TestS3Objects(t *testing.T) {
 	c := ft(t)
 	requireFeature(t, "core")
+	requireIncluded(t, "swift")
 	r := s3Runner(t, c)
 	b := newBucket(t, r)
 	dir := t.TempDir()
@@ -155,6 +157,7 @@ func TestS3Objects(t *testing.T) {
 func TestS3SyncAndRecursive(t *testing.T) {
 	c := ft(t)
 	requireFeature(t, "core")
+	requireIncluded(t, "swift")
 	r := s3Runner(t, c)
 	b := newBucket(t, r)
 

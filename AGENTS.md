@@ -284,8 +284,11 @@ pkg/                       the PUBLIC Go API (see "Public Go API"); the CLI is i
   openstack/resolve/       strict name→ID resolvers, Resolver + endpoint-keyed Cache
   openstack/<service>/     one package per service: the API half of its runXxx seams (image so far)
   keyvrm/                  KeyVRM typed requests + DTOs
-scripts/devstack/          up.sh (single-node devstack per series, local VM or --gha runner),
+scripts/devstack/          up.sh (single-node devstack per series, local VM or --gha runner;
+                           inputs, refs file and outputs are in its header),
                            smoke.sh (per-feature proof + koc read verbs), collect-logs.sh
+test/devstack/             Go tests of up.sh: dry runs over synthetic git repos, goldens of the
+                           default config
 test/functional/           Go functional tests (build tag "functional"): the koc binary against
                            a devstack from up.sh, plus the Vault CLI against vaulttest
 test/importer/             nested module (own go.mod): pkg/ used from outside, run in supply-chain.yml
@@ -708,6 +711,16 @@ being quietly weakened by a check that happens to need a proxy.
   journal, `functional.env` and `openrc.env` are excluded at upload. A red cell with a failed
   "Stack devstack" step is devstack or the runner image; a red "Smoke" step
   with a `koc …` FAIL line, or a red "Functional tests" step, is koc.
+- **The launcher contract** (`scripts/devstack/up.sh` header is the source). Inputs
+  are flags with env twins (`--git-base`, `--refs-file`, `--pip-index`,
+  `--public-range`, `--volume-size`, `--host-ip`) plus env only (`LIBS_FROM_GIT`,
+  `LIBVIRT_TYPE`, `DEVSTACK_*_PASSWORD`, `DEVSTACK_SWIFT_HASH`); with none of them
+  the config is the one it always wrote. Features are `core,net,dns,ironic,keymanager,lb`
+  plus exclusions `-swift`, `-bgpvpn`, `-taas`, recorded as `KOC_FT_EXCLUDE` in
+  `functional.env` (the functional tests skip what is left out). `lb` is Octavia
+  with OVN as its only provider (2025.1 or newer). A refs file is parsed as data;
+  `refs.txt` is `<project> <ref> <commit>`, no URLs. A change to a flag, env name or
+  file format goes into the header, `test/devstack` and this paragraph together.
 - `.github/workflows/sonar.yml` — the **SonarQube Cloud scan**, network-allowed:
   push to `master`/`claude/**`, pull requests, `workflow_dispatch`. A `token` job turns
   "is `SONAR_TOKEN` available?" into an output (a job-level `if` cannot read

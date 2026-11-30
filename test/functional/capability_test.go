@@ -21,6 +21,9 @@ func TestCapabilityMatrix(t *testing.T) {
 	// l2_adjacency is the segments plugin's.
 	for _, alias := range []string{"qos", "trunk", "segment", "l2_adjacency", "floating-ip-port-forwarding",
 		"bgp", "bgpvpn", "vpnaas", "fwaas_v2", "taas"} {
+		if c.Excluded[alias] {
+			continue // up.sh left the plugin out (KOC_FT_EXCLUDE)
+		}
 		if !ext[alias] {
 			t.Errorf("extension %q missing on %s (%s): every cell stacks it", alias, c.Series, c.Backend)
 		}
@@ -34,7 +37,7 @@ func TestCapabilityMatrix(t *testing.T) {
 
 	// tap-as-a-service ships tap mirrors from 2025.1. Under OVN the API loads
 	// but no traffic is mirrored, so tap-mirror tests are API-only everywhere.
-	if want := c.Series.atLeast("2025.1"); ext["tap-mirror"] != want {
+	if want := c.Series.atLeast("2025.1") && !c.Excluded["taas"]; ext["tap-mirror"] != want {
 		t.Errorf("tap-mirror present = %v on %s, want %v (tap-as-a-service ships it from 2025.1)",
 			ext["tap-mirror"], c.Series, want)
 	}
@@ -82,7 +85,10 @@ func TestCatalog(t *testing.T) {
 	}
 	want := []string{"identity", "network"}
 	if c.Features["core"] {
-		want = append(want, "compute", "image", "block-storage", "placement", "object-store")
+		want = append(want, "compute", "image", "block-storage", "placement")
+		if !c.Excluded["swift"] {
+			want = append(want, "object-store")
+		}
 	}
 	if c.Features["dns"] {
 		want = append(want, "dns")

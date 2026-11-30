@@ -35,3 +35,8 @@ func (o *Options) SetAuthenticatorForTest(fn func(context.Context) (*Client, err
 func (o *Options) NewClientForTest(provider *gophercloud.ProviderClient, eo gophercloud.EndpointOpts) *Client {
 	return &Client{Provider: provider, Endpoint: eo, opts: o}
 }
+
+// ResetBadEnvForTest clears the process-global record of unparseable
+// environment variables, which another test's flag defaults may have filled.
+// Test-only.
+func ResetBadEnvForTest() { resetBadEnv() }

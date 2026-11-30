@@ -842,6 +842,7 @@ koc vault kv get   deployments/example/dev/openrc     # prints values in clearte
 koc vault kv copy -r deployments/example/dev deployments/example/staging
 koc vault kv export deployments/example/dev --recipient koc-export.pub -o .junit/vault.xml
 koc vault kv decrypt .junit/vault.xml -i koc-export.key
+koc vault kv import .junit/vault.xml -i koc-export.key --dry-run
 ```
 
 `copy` fills a gap in the Vault CLI itself, which has no `kv copy` — the
@@ -935,6 +936,36 @@ wrong name. A secret named `ssl_certificates` is expanded one test case per key,
 so each certificate is separately visible and separately encrypted. `decrypt`
 never writes to a Vault: recovering a secret and re-injecting it stay separate
 acts.
+
+#### Restoring an export (`kv import`)
+
+`import` is the writing half: it opens every payload of a report and writes the
+secrets into the Vault the `--vault-*` flags describe. That is how a deployment
+exported on one release (say ks2025.1) is restored into another (ks2026.2.x),
+whose Vault layout is the same:
+
+```sh
+# encrypted report from "kv export"
+koc vault kv import vault.xml -i koc-export.key --dry-run     # the plan, no writes
+koc vault kv import vault.xml -i koc-export.key
+
+# the cleartext report an older release's vault-helper.py --junit-save wrote:
+# refused unless you say you trust the file; delete it afterwards
+koc vault kv import old-vault.xml --allow-plaintext
+
+# the deployment is renamed in the new Vault
+koc vault kv import vault.xml -i koc-export.key \
+  --src-prefix deployments/old --dst-prefix deployments/new
+```
+
+Every payload is opened and every path mapped before the first write, so a wrong
+key, a report that was edited or a path outside `--src-prefix` fails with nothing
+written. An existing secret is overwritten as a new KV version; `--skip-existing`
+keeps it. A report whose export could not read some secret is refused unless
+`--allow-unreadable`. Only the latest version of each secret is carried (version
+history and `custom_metadata` are not part of an export) and the result table
+never shows values. The steps for a whole release move are in
+[docs/migrating-between-releases.md](docs/migrating-between-releases.md).
 
 ### S3 object storage (`koc s3`)
 
@@ -1146,7 +1177,7 @@ internal/auth/             clouds.Parse + provider + TLS + per-service clients
 internal/kube/             minimal read-only k8s REST client (no client-go)
 internal/vault/            minimal Vault REST client (AppRole/token + KV v2)
 internal/s3/               minimal S3 REST client (SigV4, no aws-sdk/minio-go)
-internal/cli/vault/        "koc vault kv" list/get/copy/export/decrypt, no Keystone auth
+internal/cli/vault/        "koc vault kv" list/get/copy/export/decrypt/import, no Keystone auth
 internal/cli/s3/           "koc s3" bucket/object/du/transfer/copy/presign, no Keystone auth
 internal/output/           -f/-c formatter (table/json/yaml/value/csv)
 internal/kochome/          KOC_HOME resolver and the embedded profile switch

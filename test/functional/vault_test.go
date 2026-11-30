@@ -151,6 +151,107 @@ func TestVaultKV_ExportDecryptRoundTrip(t *testing.T) {
 	}
 }
 
+// keyPair writes a fresh RSA key pair as PEM files and returns their paths.
+func keyPair(t *testing.T, dir string) (pubPath, privPath string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPath = writeFile(t, dir, "recipient.pem", string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub})))
+	privPath = writeFile(t, dir, "identity.pem", string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
+	return pubPath, privPath
+}
+
+// A deployment exported from one Vault comes back, byte for byte, in another one
+// under a new name: the move between two releases' Vaults. The ssl_certificates
+// secret goes through its per-key cases and must keep multi-line values.
+func TestVaultKV_ImportIntoAnotherVault(t *testing.T) {
+	const pemBody = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+	src := vaulttest.New(t)
+	src.Put("", "secret_v2", "deployments/old/passwords_yml", map[string]any{"keystone_admin_password": "pw-1", "db_password": "pw-2"})
+	src.Put("", "secret_v2", "deployments/old/openrc", map[string]any{"OS_USERNAME": "admin", "OS_AUTH_URL": "http://keystone.example:5000/v3"})
+	src.Put("", "secret_v2", "deployments/old/ssl_certificates", map[string]any{"backend_pem": pemBody, "unused": ""})
+	dst := vaulttest.New(t)
+
+	dir := t.TempDir()
+	pubPath, privPath := keyPair(t, dir)
+	report := filepath.Join(dir, "export.xml")
+	vaultRunner(src, "VAULT_TOKEN="+src.RootToken).
+		ok(t, "vault", "kv", "export", "/deployments/old", "--recipient", pubPath, "-o", report)
+
+	rw := vaultRunner(dst, "VAULT_TOKEN="+dst.RootToken)
+	args := []string{"vault", "kv", "import", report, "--identity", privPath, "--src-prefix", "deployments/old", "--dst-prefix", "deployments/new"}
+
+	rw.ok(t, append(args, "--dry-run")...)
+	if msg := rw.fails(t, "vault", "kv", "list", "/deployments"); !strings.Contains(msg, "no keys") {
+		t.Fatalf("--dry-run wrote something: %q", msg)
+	}
+
+	if out := rw.ok(t, args...); !strings.Contains(out, "deployments/new/passwords_yml") {
+		t.Errorf("import table lacks the destination:\n%s", out)
+	}
+	var got map[string]any
+	rw.json(t, &got, "vault", "kv", "get", "/deployments/new/passwords_yml")
+	if got["keystone_admin_password"] != "pw-1" || got["db_password"] != "pw-2" {
+		t.Errorf("passwords_yml came back as %v", got)
+	}
+	rw.json(t, &got, "vault", "kv", "get", "/deployments/new/ssl_certificates")
+	if got["backend_pem"] != pemBody {
+		t.Errorf("ssl certificate came back as %q, want %q", got["backend_pem"], pemBody)
+	}
+	if v, ok := got["unused"]; !ok || v != "" {
+		t.Errorf("the empty ssl value came back as %v", got)
+	}
+
+	// A second import keeps what is there with --skip-existing, and a wrong key
+	// opens nothing.
+	rw.ok(t, append(args, "--skip-existing")...)
+	_, otherPriv := keyPair(t, t.TempDir())
+	if msg := rw.fails(t, "vault", "kv", "import", report, "--identity", otherPriv); msg == "" {
+		t.Error("an unrelated key opened the report")
+	}
+}
+
+// The cleartext report an older release's vault-helper.py wrote is read only
+// when the operator says so, and lands remapped in the new Vault.
+func TestVaultKV_ImportLegacyReport(t *testing.T) {
+	legacy := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="vault:deployments/ks2025" tests="2" failures="0" skipped="1">
+  <testcase classname="vault.kv" name="deployments/ks2025/passwords_yml" time="0.001">
+    <system-out>{"keystone_admin_password": "legacy-pw"}</system-out>
+  </testcase>
+  <testcase classname="vault.kv" name="deployments/ks2025/empty" time="0.001">
+    <skipped message="empty secret"/>
+  </testcase>
+</testsuite>`
+	report := writeFile(t, t.TempDir(), "legacy.xml", legacy)
+	dst := vaulttest.New(t)
+	rw := vaultRunner(dst, "VAULT_TOKEN="+dst.RootToken)
+
+	msg := rw.fails(t, "vault", "kv", "import", report)
+	if !strings.Contains(msg, "--allow-plaintext") {
+		t.Errorf("a cleartext report was not refused with its flag: %q", msg)
+	}
+	if strings.Contains(msg, "legacy-pw") {
+		t.Errorf("the refusal leaks a secret: %q", msg)
+	}
+	if msg := rw.fails(t, "vault", "kv", "list", "/deployments"); !strings.Contains(msg, "no keys") {
+		t.Fatalf("the refused import wrote something: %q", msg)
+	}
+
+	rw.ok(t, "vault", "kv", "import", report, "--allow-plaintext", "--src-prefix", "deployments/ks2025", "--dst-prefix", "deployments/ks2026")
+	var got map[string]any
+	rw.json(t, &got, "vault", "kv", "get", "/deployments/ks2026/passwords_yml")
+	if got["keystone_admin_password"] != "legacy-pw" {
+		t.Errorf("legacy secret came back as %v", got)
+	}
+}
+
 func str(v any) string {
 	s, _ := v.(string)
 	return s

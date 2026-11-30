@@ -61,6 +61,7 @@ func newKVCommand(a *auth.Options, o *output.Options) *cobra.Command {
 	cmd.AddCommand(newKVGetCommand(a, o))
 	cmd.AddCommand(newKVExportCommand(a, o))
 	cmd.AddCommand(newKVDecryptCommand(o))
+	cmd.AddCommand(newKVImportCommand(a, o))
 	return cmd
 }
 

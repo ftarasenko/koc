@@ -1,6 +1,6 @@
 # Proposal: `koc vault kv` — KV v2 list/get, Vault→Vault copy, encrypted export
 
-Status: implemented (list/get/copy/export/decrypt); `vault-helper.py --init` dropped by decision
+Status: implemented (list/get/copy/export/decrypt/import); `vault-helper.py --init` dropped by decision
 Context: replaces `--copy-from` and `--junit-save` in `kolla-ansible-epoxy/.gitlab/kolla-ansible/e2e/scripts/vault-helper.py`
 
 ## Why
@@ -39,6 +39,7 @@ group were missing.
 | `--init` (namespace, kv-v2, policy, PKI, AppRole, prefill) | **not ported** (decision) — privileged `sys/*` bootstrap, out of scope for koc |
 | `--junit-save <file>` | `koc vault kv export <path> --recipient <pub.pem> -o <file>` — same report, payloads encrypted |
 | (no equivalent) | `koc vault kv decrypt <file> -i <key.pem>` |
+| (no equivalent; an older release's pipeline restored by hand) | `koc vault kv import <file> -i <key.pem>` |
 
 The pipeline invocation becomes, with the job's existing variables:
 
@@ -120,8 +121,17 @@ Design points:
   individually encrypted, as in the Python version.
 - **`decrypt` is read-only** and needs no Vault access; it renders Path/Key/Value
   rows through the output layer, so `-f json/yaml/csv` and `-c` work. Restoring
-  into a Vault was deliberately left out — recovering a secret and re-injecting it
-  should stay separate acts.
+  into a Vault is a separate command, `import`, so recovering a secret and
+  re-injecting it stay separate acts.
+- **`import` opens, plans, then writes.** Every payload is decrypted and every path
+  mapped (`--src-prefix`/`--dst-prefix`, duplicate destinations refused) before
+  the first write, so a wrong key, a tampered report or a path outside the prefix
+  fails with nothing written; `--dry-run` shows the same plan. It accepts the
+  cleartext report an older release's `vault-helper.py --junit-save` wrote only
+  with `--allow-plaintext`, refuses a report whose export could not read some
+  secret unless `--allow-unreadable`, and never prints a value. Only the latest
+  version of a secret is carried: KV version history and `custom_metadata` are
+  not part of an export. A `Failure` case or an empty secret cannot be restored.
 - Encrypted PEM identities are refused with the `openssl pkey` command to convert
   them, rather than reaching for the deprecated, insecure `x509.DecryptPEMBlock`.
 

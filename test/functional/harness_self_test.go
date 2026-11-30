@@ -228,3 +228,16 @@ func TestLiteralArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestAlreadyHostedByDHCP(t *testing.T) {
+	for stderr, want := range map[string]bool{
+		"The network n has been already hosted by the DHCP Agent a (HTTP 409)": true,
+		"NetworkHostedByDHCPAgent: conflict":                                   true,
+		"The network n is not hosted by the DHCP Agent a (HTTP 404)":           false,
+		"": false,
+	} {
+		if got := alreadyHostedByDHCP(stderr); got != want {
+			t.Errorf("alreadyHostedByDHCP(%q) = %v, want %v", stderr, got, want)
+		}
+	}
+}

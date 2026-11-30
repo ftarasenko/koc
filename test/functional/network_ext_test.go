@@ -25,6 +25,12 @@ func TestNetworkDiscovery(t *testing.T) {
 	r.ok(t, "network", "service", "provider", "list")
 }
 
+// alreadyHostedByDHCP reports neutron's 409 for a network a DHCP agent already
+// hosts. koc prints the message text, not the exception class name.
+func alreadyHostedByDHCP(stderr string) bool {
+	return strings.Contains(stderr, "NetworkHostedByDHCPAgent") || strings.Contains(stderr, "already hosted")
+}
+
 func TestNetworkAgents(t *testing.T) {
 	c := ft(t)
 	requireExtension(t, "agent")
@@ -73,7 +79,7 @@ func TestNetworkAgents(t *testing.T) {
 		// on the agent again before the add arrives; that refusal is the same
 		// end state, which the listing below checks.
 		if res := r.run(t, "network", "agent", "add", "network", "--dhcp", dhcp, f.net); res.code != 0 &&
-			!strings.Contains(res.stderr, "NetworkHostedByDHCPAgent") {
+			!alreadyHostedByDHCP(res.stderr) {
 			t.Errorf("network agent add network: exit %d: %s", res.code, res.stderr)
 		}
 		if rows := r.list(t, "network", "agent", "list", "--network", f.net); !in(rows, dhcp) {

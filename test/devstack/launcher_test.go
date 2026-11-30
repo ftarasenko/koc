@@ -51,14 +51,6 @@ func lacks(t *testing.T, what, text string, unwanted ...string) {
 	}
 }
 
-func lines(text string) map[string]bool {
-	m := map[string]bool{}
-	for l := range strings.SplitSeq(text, "\n") {
-		m[l] = true
-	}
-	return m
-}
-
 func TestDefaultsUnchanged(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -47,7 +47,15 @@ free -m >"$LOG_DIR/free.txt" 2>&1
 df -h >"$LOG_DIR/df.txt" 2>&1
 dpkg -l >"$LOG_DIR/dpkg-l.txt" 2>&1
 python3 -m pip freeze >"$LOG_DIR/pip-freeze.txt" 2>&1
-cp "$DEVSTACK_DIR/local.conf" "$LOG_DIR/local.conf" 2>/dev/null
+# up.sh already logged a redacted local.conf; the one in the devstack tree
+# holds the real passwords, so it is copied only when there is no logged one,
+# and then with URL credentials and the password lines masked.
+if [[ ! -e "$LOG_DIR/local.conf" ]]; then
+    sed -E -e 's#(://)[^/@[:space:]]*@#\1***@#g' \
+        -e 's/^(ADMIN_PASSWORD|DATABASE_PASSWORD|RABBIT_PASSWORD|SERVICE_PASSWORD|SWIFT_HASH)=.*/\1=<redacted>/' \
+        -e 's/^password = .*/password = <redacted>/' \
+        "$DEVSTACK_DIR/local.conf" >"$LOG_DIR/local.conf" 2>/dev/null
+fi
 sudo find "$LOG_DIR" -type d -exec chmod 0755 {} +
 sudo find "$LOG_DIR" -type f -exec chmod 0644 {} +
 exit 0

@@ -114,7 +114,7 @@ func (f *fixture) mk(path string, r repo) {
 	}
 	git(f.t, work, "init", "-q", "-b", "main")
 	for name, body := range r.files {
-		if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o700); err != nil { //nolint:gosec // fixture
+		if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o700); err != nil {
 			f.t.Fatal(err)
 		}
 		git(f.t, work, "add", name)

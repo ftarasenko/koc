@@ -31,7 +31,7 @@ case "$*" in
 *"ec2 credentials create"*) printf 'AKEY\nSKEY\n' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "openstack"), []byte(fake), 0o700); err != nil { //nolint:gosec // fixture
+	if err := os.WriteFile(filepath.Join(bin, "openstack"), []byte(fake), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	path := bin + ":" + os.Getenv("PATH")

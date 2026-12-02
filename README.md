@@ -393,6 +393,11 @@ on that moves by renaming the format to `-f tsv`.
 Table output fits the terminal width: over-long cells wrap across lines when
 stdout is a TTY (piped output stays unbounded, matching `openstack`). `--max-width
 <n>` caps the width explicitly and `--fit-width` forces fitting even when piped.
+Use `koc baremetal node list --no-wrap` to keep UUIDs and column headings
+intact. `--no-wrap` uses each column’s natural width and overrides both width
+flags. If a row is wider than your terminal, pipe the output to `less -S` to
+scroll horizontally with the arrow keys.
+
 A very large opaque cell (base64 `user_data`, cert bundles) is elided in the
 table to a `<N bytes; …>` placeholder; the full value is always available via
 `-f json/yaml`, `-f value`, or by naming it with `-c <column>`. `server show

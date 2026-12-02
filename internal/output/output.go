@@ -64,6 +64,7 @@ type Options struct {
 	Columns  []string
 	MaxWidth int  // --max-width: hard cap on table width; 0 = auto (fit to TTY)
 	FitWidth bool // --fit-width: fit the table to the display width even when piped
+	NoWrap   bool // --no-wrap: use natural column widths
 
 	// SortColumns are the column names to sort list output by, in precedence
 	// order. Sorting lives here rather than per-command so it applies to every
@@ -94,8 +95,8 @@ type Options struct {
 // `watch -n1 koc …` has today, where the pipe makes koc render unbounded and
 // watch(1) then cuts each line at the right edge.
 //
-// An explicit --max-width still wins; a width of 0 restores the derive-from-
-// writer default.
+// Explicit --no-wrap and --max-width settings take precedence. A width of 0
+// restores the derive-from-writer default.
 func (o *Options) SetDisplayWidth(width int) { o.displayWidth = width }
 
 // SetHighlighter installs h as the decorator for table output, or clears it
@@ -125,6 +126,8 @@ func (o *Options) AddFlags(fs *pflag.FlagSet) {
 		"maximum display width for table output; 0 fits to the terminal (or is unbounded when piped)")
 	fs.BoolVar(&o.FitWidth, "fit-width", false,
 		"fit table output to the display width even when not a terminal")
+	fs.BoolVar(&o.NoWrap, "no-wrap", false,
+		"use natural table column widths (overrides --max-width and --fit-width)")
 	fs.StringArrayVar(&o.SortColumns, "sort-column", nil,
 		"sort list output by this column; can be repeated for tie-breaks")
 }
@@ -960,12 +963,15 @@ func writeTable(w io.Writer, cols []string, rows [][]any, l tableLayout) error {
 	return t.border()
 }
 
-// fitWidth resolves the width the table should be fitted to: an explicit
+// fitWidth returns 0 (unbounded) for --no-wrap. Otherwise an explicit
 // --max-width wins, then a width the caller measured itself (SetDisplayWidth);
 // otherwise a TTY is fitted to its size (or --fit-width forces fitting when
 // piped), falling back to $COLUMNS then 80. Piped output with no explicit
 // request returns 0 (unbounded), matching OSC.
 func (o *Options) fitWidth(w io.Writer) int {
+	if o.NoWrap {
+		return 0
+	}
 	if o.MaxWidth > 0 {
 		return o.MaxWidth
 	}

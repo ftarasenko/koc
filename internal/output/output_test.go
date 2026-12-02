@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/spf13/pflag"
 )
 
 func sampleTable() Table {
@@ -363,6 +365,33 @@ func TestWriteTable_MaxWidthWrapsAndBounds(t *testing.T) {
 	// The content survives, just spread across multiple physical rows.
 	if !strings.Contains(out, "word") {
 		t.Errorf("wrapped content lost:\n%s", out)
+	}
+}
+
+func TestNoWrapKeepsUUIDIntact(t *testing.T) {
+	const uuid = "00000000-0000-4000-8000-000000000001"
+	var o Options
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	o.AddFlags(flags)
+	if err := flags.Parse([]string{"--fit-width", "--max-width=40", "--no-wrap"}); err != nil {
+		t.Fatal(err)
+	}
+	o.SetDisplayWidth(32)
+	var list, single bytes.Buffer
+	if err := o.WriteList(&list, Table{
+		Columns: []string{"UUID", "Instance UUID"},
+		Rows:    [][]any{{uuid, uuid}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "| " + uuid + " | " + uuid + " |"; !strings.Contains(list.String(), want) {
+		t.Errorf("missing full-width node row %q in:\n%s", want, &list)
+	}
+	if err := o.WriteSingle(&single, []string{"UUID"}, []any{uuid + "\nsecond line"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(single.String(), uuid+" |\n|       | second line") {
+		t.Errorf("expected intact UUID and original line break:\n%s", &single)
 	}
 }
 

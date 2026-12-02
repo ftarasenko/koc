@@ -606,9 +606,11 @@ so the gap is upstream's, not the cloud's. The write side is already reachable:
 `nova clear-password` is `koc server set --no-password`, and changing the
 password is `koc server set --password`.
 
-Two **global flags** are koc-native too, and are deliberately not in the counts
+These **global flags** are koc-native too, and are deliberately not in the counts
 above (the tables measure commands, not flags):
 
+- `--no-wrap` renders tables at their natural column widths, even on a narrow
+  terminal.
 - `--timeout` / `OS_TIMEOUT` caps a whole HTTP request/response exchange on every
   client `koc` builds. OSC has no global equivalent — keystoneauth carries a
   session `timeout`, but `python-openstackclient` registers no flag for it, so an

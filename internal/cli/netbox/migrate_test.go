@@ -1,0 +1,150 @@
+package netboxcli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ftarasenko/koc/internal/netbox"
+	"github.com/ftarasenko/koc/internal/netbox/netboxtest"
+	"github.com/ftarasenko/koc/internal/output"
+)
+
+func seed(s *netboxtest.Server, mtu string) {
+	site := s.Add("dcim/sites", netbox.Object{"name": "Site 1", "slug": "site-1"})
+	dev := s.Add("dcim/devices", netbox.Object{"name": "node-1", "site": netboxtest.Ref(site), "tenant": nil})
+	s.Add("dcim/interfaces", netbox.Object{"name": "eth0", "device": netboxtest.Ref(dev), "mtu": json.Number(mtu)})
+}
+
+func clients(t *testing.T, src, dst *netboxtest.Server) (*netbox.Client, *netbox.Client) {
+	t.Helper()
+	sc, err := netbox.New(netbox.Config{URL: src.URL, Token: src.Token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc, err := netbox.New(netbox.Config{URL: dst.URL, Token: dst.Token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sc, dc
+}
+
+func run(t *testing.T, src, dst *netboxtest.Server, opts migrateOptions) ([]map[string]any, error) {
+	t.Helper()
+	sc, dc := clients(t, src, dst)
+	var buf bytes.Buffer
+	err := runMigrate(context.Background(), sc, dc, &output.Options{Format: output.FormatJSON}, opts, &buf)
+	var rows []map[string]any
+	if buf.Len() > 0 {
+		if jerr := json.Unmarshal(buf.Bytes(), &rows); jerr != nil {
+			t.Fatalf("output: %v\n%s", jerr, buf.String())
+		}
+	}
+	return rows, err
+}
+
+func TestMigrateDryRun(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+	seed(src, "1500")
+	seed(dst, "9000")
+	src.Add("dcim/sites", netbox.Object{"name": "Site 2", "slug": "site-2"})
+	src.Add("users/tokens", netbox.Object{"name": "t"})
+	state := t.TempDir()
+
+	rows, err := run(t, src, dst, migrateOptions{dryRun: true, state: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byEP := map[string]map[string]any{}
+	for _, r := range rows {
+		byEP[r["Endpoint"].(string)] = r
+	}
+	if r := byEP["dcim/sites"]; r["Create"] != 1.0 || r["Up to date"] != 1.0 {
+		t.Errorf("sites row %v", r)
+	}
+	if r := byEP["dcim/interfaces"]; r["Update"] != 1.0 {
+		t.Errorf("interfaces row %v", r)
+	}
+	if r := byEP["users/tokens"]; r["Source"] != 1.0 || !strings.HasPrefix(r["Note"].(string), "not moved") {
+		t.Errorf("tokens row %v", r)
+	}
+	if dst.Requests[http.MethodPost]+dst.Requests[http.MethodPatch] > 0 {
+		t.Error("--dry-run wrote to the destination")
+	}
+	info, err := os.Stat(filepath.Join(state, "snapshot", "dcim__sites.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("snapshot file: %v %v", info, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(state, "snapshot", "dcim__racks.json")); err != nil || string(data) != "[]" {
+		t.Errorf("empty endpoint saved as %q, %v; want []", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "snapshot", "users__tokens.json")); err == nil {
+		t.Error("tokens were saved in the snapshot")
+	}
+
+	rows, err = run(t, src, dst, migrateOptions{dryRun: true, objects: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("--objects rows %v; want the new site and the interface update", rows)
+	}
+	for _, r := range rows {
+		if r["Object"] == "node-1 / eth0" && (r["Action"] != "update" || r["Detail"] != "mtu") {
+			t.Errorf("interface row %v", r)
+		}
+	}
+}
+
+func TestMigrateRefusals(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+	src.Plugins = []string{"acme"}
+	if _, err := run(t, src, dst, migrateOptions{dryRun: true}); err == nil || !strings.Contains(err.Error(), "plugins/acme") {
+		t.Errorf("plugin: %v", err)
+	}
+	src.Plugins = nil
+
+	dst.Requests[http.MethodGet] = 0
+	for _, v := range []string{"4.3.0", "4.5.1"} {
+		dst.Version = v
+		if _, err := run(t, src, dst, migrateOptions{dryRun: true}); err == nil {
+			t.Errorf("destination %s accepted", v)
+		}
+	}
+	if dst.Requests[http.MethodGet] > 2 {
+		t.Errorf("%d destination reads; a refused pair must stop after the status", dst.Requests[http.MethodGet])
+	}
+}
+
+func TestMigrateApply(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+	seed(src, "1500")
+	dst.FailWrites["dcim/interfaces"] = 1
+	_, err := run(t, src, dst, migrateOptions{})
+	if err == nil || !strings.Contains(err.Error(), "run the command again") {
+		t.Fatalf("a failed write: %v", err)
+	}
+	before := dst.Requests["POST"] + dst.Requests["PATCH"]
+	rows, err := run(t, src, dst, migrateOptions{verify: true})
+	if err == nil || len(rows) != 1 || rows[0]["Object"] != "node-1 / eth0" || rows[0]["Action"] != "create" {
+		t.Errorf("verify after the failure: %v %v; want the interface left to create", rows, err)
+	}
+	if dst.Requests["POST"]+dst.Requests["PATCH"] != before {
+		t.Error("--verify wrote")
+	}
+	rows, err = run(t, src, dst, migrateOptions{objects: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0]["Object"] != "node-1 / eth0" || rows[0]["Action"] != "created" {
+		t.Errorf("rerun rows %v; want only the interface the first run failed on", rows)
+	}
+	if rows, err = run(t, src, dst, migrateOptions{verify: true}); err != nil || len(rows) != 0 {
+		t.Errorf("verify after the rerun: %v %v", rows, err)
+	}
+}

@@ -350,7 +350,7 @@ type runner struct {
 }
 
 // scrubbed are the variable families koc reads credentials from.
-var scrubbed = []string{"OS_", "AWS_", "S3_", "s3_", "VAULT_", "NETBOX_", "KOC_", "KUBECONFIG"}
+var scrubbed = []string{"OS_", "AWS_", "S3_", "s3_", "VAULT_", "GITLAB_", "NETBOX_", "KOC_", "KUBECONFIG"}
 
 func baseEnv() []string {
 	var out []string

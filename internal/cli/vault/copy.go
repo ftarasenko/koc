@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/ftarasenko/koc/internal/output"
@@ -18,6 +20,7 @@ type copyFlags struct {
 	recursive    bool
 	dryRun       bool
 	skipExisting bool
+	verify       bool
 	srcVersion   int
 }
 
@@ -34,6 +37,8 @@ const (
 	statusCopied  = "copied"
 	statusSkipped = "skipped"
 	statusWould   = "would copy"
+	statusMissing = "missing"
+	statusDiffers = "differs"
 )
 
 // runKVCopy copies one secret, or a whole subtree with --recursive, from the
@@ -53,11 +58,17 @@ func runKVCopy(ctx context.Context, src, dst *vault.Client, o *output.Options, o
 	if err != nil {
 		return err
 	}
+	if opts.verify && opts.skipExisting {
+		return errors.New("--verify compares every secret; it cannot be combined with --skip-existing")
+	}
 	if opts.srcVersion > 0 && len(rels) > 1 {
 		return fmt.Errorf("--src-version applies to a single secret, but %d were selected under %q", len(rels), opts.srcDisplay)
 	}
 
 	session := copySession{src: src, dst: dst, srcMount: srcMount, dstMount: dstMount, opts: opts}
+	if opts.verify {
+		return session.verify(ctx, o, rels, w)
+	}
 	rows := make([][]any, 0, len(rels))
 	var skipped int
 	for _, rel := range rels {
@@ -131,6 +142,57 @@ func (s copySession) copyOne(ctx context.Context, rel string) ([]any, bool, erro
 		return nil, false, fmt.Errorf("writing destination %q: %w", to, err)
 	}
 	return []any{from, to, len(data), statusCopied}, false, nil
+}
+
+// verify lists the secrets whose destination data is not the source's, by key
+// name only, and fails when there is any.
+func (s copySession) verify(ctx context.Context, o *output.Options, rels []string, w io.Writer) error {
+	var rows [][]any
+	for _, rel := range rels {
+		if err := vault.ValidateRelPath(rel); err != nil {
+			return fmt.Errorf("source %q returned an unsafe secret path %q: %w", s.opts.srcDisplay, rel, err)
+		}
+		from, to := joinPath(s.opts.srcPath, rel), joinPath(s.opts.dstPath, rel)
+		want, err := s.src.ReadKVDataAt(ctx, s.srcMount, from, s.opts.srcVersion)
+		if err != nil {
+			return fmt.Errorf("reading source %q: %w", from, err)
+		}
+		have, err := s.dst.ReadKVDataAt(ctx, s.dstMount, to, 0)
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			rows = append(rows, []any{from, to, len(want), statusMissing})
+		case err != nil:
+			return fmt.Errorf("reading destination %q: %w", to, err)
+		default:
+			if keys := differingKeys(want, have); len(keys) > 0 {
+				rows = append(rows, []any{from, to, len(want), statusDiffers + ": " + strings.Join(keys, ", ")})
+			}
+		}
+	}
+	fmt.Fprintf(os.Stderr, "%s: %d secret(s) checked, %d differ\n", describeTarget(s.src, s.dst), len(rels), len(rows))
+	if len(rows) == 0 {
+		return nil
+	}
+	if err := o.WriteList(w, output.Table{Columns: kvCopyColumns, Rows: rows}); err != nil {
+		return err
+	}
+	return fmt.Errorf("%d secret(s) differ from the source", len(rows))
+}
+
+func differingKeys(want, have map[string]any) []string {
+	var keys []string
+	for k, v := range want {
+		if hv, ok := have[k]; !ok || !reflect.DeepEqual(v, hv) {
+			keys = append(keys, k)
+		}
+	}
+	for k := range have {
+		if _, ok := want[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // copyPlan returns the secret paths to copy, relative to the source path: a

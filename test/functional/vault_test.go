@@ -110,6 +110,11 @@ func TestVaultKV_Copy(t *testing.T) {
 	if got["OS_PASSWORD"] != "v2" {
 		t.Errorf("copy carried %v, want the latest version", got)
 	}
+	rw.ok(t, "vault", "kv", "copy", "-r", "--verify", "/reg", "/copy")
+	s.Put("", "secret_v2", "copy/a/openrc", map[string]any{"OS_PASSWORD": "changed"})
+	if msg := rw.fails(t, "vault", "kv", "copy", "-r", "--verify", "/reg", "/copy"); !strings.Contains(msg, "1 secret(s) differ") {
+		t.Errorf("verify after a change on the destination: stderr %q", msg)
+	}
 
 	ro := vaultRunner(s, "VAULT_ROLE_ID=reader", "VAULT_SECRET_ID=r")
 	if msg := ro.fails(t, "vault", "kv", "copy", "/reg/b/openrc", "/copy/denied"); !strings.Contains(msg, "permission denied") {

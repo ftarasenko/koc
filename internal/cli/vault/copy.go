@@ -38,6 +38,7 @@ const (
 	statusSkipped = "skipped"
 	statusWould   = "would copy"
 	statusMissing = "missing"
+	statusDeleted = "deleted on the source"
 	statusDiffers = "differs"
 )
 
@@ -132,6 +133,9 @@ func (s copySession) copyOne(ctx context.Context, rel string) ([]any, bool, erro
 	// The source is read even for --dry-run: it makes the reported key count
 	// real and proves read access before anybody trusts the preview.
 	data, err := s.src.ReadKVDataAt(ctx, s.srcMount, from, s.opts.srcVersion)
+	if sourceDeleted(rel, err) {
+		return []any{from, to, 0, statusDeleted}, true, nil
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("reading source %q: %w", from, err)
 	}
@@ -154,11 +158,15 @@ func (s copySession) verify(ctx context.Context, o *output.Options, rels []strin
 		}
 		from, to := joinPath(s.opts.srcPath, rel), joinPath(s.opts.dstPath, rel)
 		want, err := s.src.ReadKVDataAt(ctx, s.srcMount, from, s.opts.srcVersion)
-		if err != nil {
+		deleted := sourceDeleted(rel, err)
+		if err != nil && !deleted {
 			return fmt.Errorf("reading source %q: %w", from, err)
 		}
 		have, err := s.dst.ReadKVDataAt(ctx, s.dstMount, to, 0)
 		switch {
+		case deleted && errors.Is(err, vault.ErrNotFound):
+		case deleted && err == nil:
+			rows = append(rows, []any{from, to, len(have), statusDeleted})
 		case errors.Is(err, vault.ErrNotFound):
 			rows = append(rows, []any{from, to, len(want), statusMissing})
 		case err != nil:
@@ -177,6 +185,12 @@ func (s copySession) verify(ctx context.Context, o *output.Options, rels []strin
 		return err
 	}
 	return fmt.Errorf("%d secret(s) differ from the source", len(rows))
+}
+
+// sourceDeleted: a secret the listing returned but whose latest version is
+// deleted or destroyed has no current data, so there is nothing to copy.
+func sourceDeleted(rel string, err error) bool {
+	return rel != "" && errors.Is(err, vault.ErrNotFound)
 }
 
 func differingKeys(want, have map[string]any) []string {

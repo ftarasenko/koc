@@ -62,3 +62,34 @@ func TestRunKVCopy_Verify(t *testing.T) {
 		t.Errorf("equal secrets: err %v, output %q", err, buf.String())
 	}
 }
+
+// A listed secret whose latest version was deleted has no current data: the
+// copy reports it and goes on, and verify does not count it.
+func TestRunKVCopy_SourceLatestDeleted(t *testing.T) {
+	ctx := context.Background()
+	a, b := vaulttest.New(t), vaulttest.New(t)
+	a.Put("", "secret_v2", "reg/live", map[string]any{"k": "v"})
+	a.Put("", "secret_v2", "reg/gone", map[string]any{"k": "1"})
+	a.SoftDelete("", "secret_v2", "reg/gone")
+	src, _ := vault.New(ctx, vault.Config{Addr: a.URL, Token: a.RootToken, KVMount: "secret_v2"})
+	dst, _ := vault.New(ctx, vault.Config{Addr: b.URL, Token: b.RootToken, KVMount: "secret_v2"})
+	o := &output.Options{Format: output.FormatValue}
+	opts := copyOptions{copyFlags: copyFlags{recursive: true}, srcPath: "reg", dstPath: "reg", srcDisplay: "reg"}
+
+	var buf bytes.Buffer
+	if err := runKVCopy(ctx, src, dst, o, opts, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "reg/gone 0 "+statusDeleted) || !strings.Contains(buf.String(), "reg/live 1 "+statusCopied) {
+		t.Errorf("output:\n%s", buf.String())
+	}
+	opts.verify = true
+	buf.Reset()
+	if err := runKVCopy(ctx, src, dst, o, opts, &buf); err != nil || buf.Len() != 0 {
+		t.Errorf("verify: %v\n%s", err, buf.String())
+	}
+	b.Put("", "secret_v2", "reg/gone", map[string]any{"k": "stale"})
+	if err := runKVCopy(ctx, src, dst, o, opts, &buf); err == nil || !strings.Contains(buf.String(), statusDeleted) {
+		t.Errorf("verify with a value the source deleted: %v\n%s", err, buf.String())
+	}
+}

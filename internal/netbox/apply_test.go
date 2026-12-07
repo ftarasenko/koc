@@ -392,3 +392,19 @@ func TestApplyMatchesWhenOptionalKeyFieldChanged(t *testing.T) {
 		t.Errorf("clusters on the destination: %d, before the change %d", after, before)
 	}
 }
+
+func TestApplyUpdatesJSONData(t *testing.T) {
+	src, dst, sc, dc := pair(t)
+	want := map[string]any{"id": "new", "url": "https://example.com/api/dcim/sites/42/", "servers": []any{"primary", "secondary"}}
+	src.Add("extras/config-contexts", O{"name": "config", "data": want})
+	dst.Add("extras/config-contexts", O{"name": "config", "data": map[string]any{"id": "old", "servers": []any{"secondary", "primary"}}})
+	apply(t, sc, dc)
+	got, err := json.Marshal(dst.Objects("extras/config-contexts")[0]["data"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"id":"new","servers":["primary","secondary"],"url":"https://example.com/api/dcim/sites/42/"}` {
+		t.Fatalf("data = %s", got)
+	}
+	requireConverged(t, sc, dc)
+}

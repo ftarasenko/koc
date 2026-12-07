@@ -338,11 +338,12 @@ func (c *Client) Schedules(ctx context.Context, pid int) ([]Schedule, error) {
 // CreateSchedule creates a schedule and its variables. It is created inactive
 // unless active is set: its owner is the token's user, not the original owner.
 func (c *Client) CreateSchedule(ctx context.Context, pid int, s Schedule, active bool) error {
+	// An interrupted variable copy must not leave an active, incomplete schedule.
 	body := map[string]any{
 		"description": s.Description,
 		"ref":         s.Ref,
 		"cron":        s.Cron,
-		"active":      active,
+		"active":      false,
 	}
 	if s.CronTimezone != "" {
 		body["cron_timezone"] = s.CronTimezone
@@ -351,17 +352,7 @@ func (c *Client) CreateSchedule(ctx context.Context, pid int, s Schedule, active
 	if _, err := c.do(ctx, http.MethodPost, projectPath(pid, "pipeline_schedules"), body, &created); err != nil {
 		return err
 	}
-	for _, v := range s.Variables {
-		vb := map[string]any{"key": v.Key, "value": v.Value}
-		if v.VariableType != "" {
-			vb["variable_type"] = v.VariableType
-		}
-		if _, err := c.do(ctx, http.MethodPost,
-			projectPath(pid, "pipeline_schedules/"+strconv.Itoa(created.ID)+"/variables"), vb, nil); err != nil {
-			return fmt.Errorf("schedule %q variable %s: %w", s.Description, v.Key, err)
-		}
-	}
-	return nil
+	return c.UpdateSchedule(ctx, pid, s, created, active)
 }
 
 // DeployKeys lists the deploy keys enabled on a project.
@@ -396,6 +387,13 @@ func (c *Client) AddMember(ctx context.Context, pid, userID, level int, expiresA
 		body["expires_at"] = *expiresAt
 	}
 	_, err := c.do(ctx, http.MethodPost, projectPath(pid, "members"), body, nil)
+	return err
+}
+
+// UpdateMember replaces a direct member's role and expiration, including removing an expiration.
+func (c *Client) UpdateMember(ctx context.Context, pid, userID, level int, expiresAt *string) error {
+	_, err := c.do(ctx, http.MethodPut, projectPath(pid, "members/"+strconv.Itoa(userID)),
+		map[string]any{"access_level": level, "expires_at": expiresAt}, nil)
 	return err
 }
 

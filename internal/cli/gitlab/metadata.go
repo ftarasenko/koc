@@ -203,34 +203,59 @@ func (m *migration) schedules(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("source pipeline schedules: %w", err)
 	}
-	have := map[string]bool{}
+	have := map[string]gitlab.Schedule{}
 	if m.dstProj != nil {
 		dst, err := m.env.dst.Schedules(ctx, m.dstID())
 		if err != nil {
 			return fmt.Errorf("destination pipeline schedules: %w", err)
 		}
 		for _, s := range dst {
-			have[scheduleKey(s)] = true
+			have[scheduleKey(s)] = s
 		}
 	}
 	for _, s := range src {
-		name := s.Description + " (" + s.Cron + ")"
-		if have[scheduleKey(s)] {
-			m.row("schedule", name, "up to date", "")
-			continue
+		existing, exists := have[scheduleKey(s)]
+		if err := m.syncSchedule(ctx, s, existing, exists); err != nil {
+			return err
 		}
-		active := s.Active && m.opts.activateSchedules
-		if !m.opts.dryRun {
-			if err := m.env.dst.CreateSchedule(ctx, m.dstID(), s, active); err != nil {
-				return fmt.Errorf("pipeline schedule %q: %w", s.Description, err)
-			}
-		}
-		state := "inactive"
-		if active {
-			state = "active"
-		}
-		m.row("schedule", name, m.act("create"), fmt.Sprintf("%s, %d variable(s); owner is the destination token's user", state, len(s.Variables)))
 	}
+	return nil
+}
+
+func (m *migration) syncSchedule(ctx context.Context, s, existing gitlab.Schedule, exists bool) error {
+	name := s.Description + " (" + s.Cron + ")"
+	active := s.Active && m.opts.activateSchedules
+	if exists && !m.opts.activateSchedules {
+		active = existing.Active
+	}
+	if exists && gitlab.SameSchedule(s, existing, active) {
+		m.row("schedule", name, "up to date", "")
+		return nil
+	}
+	verb := "create"
+	if exists {
+		verb = "update"
+	}
+	if !m.opts.dryRun {
+		var err error
+		if exists {
+			err = m.env.dst.UpdateSchedule(ctx, m.dstID(), s, existing, active)
+		} else {
+			err = m.env.dst.CreateSchedule(ctx, m.dstID(), s, active)
+		}
+		if err != nil {
+			return fmt.Errorf("pipeline schedule %q: %w", s.Description, err)
+		}
+	}
+	state := "inactive"
+	if active {
+		state = "active"
+	}
+	detail := fmt.Sprintf("%s, %d variable(s)", state, len(s.Variables))
+	if !exists {
+		detail += "; owner is the destination token's user"
+	}
+	m.row("schedule", name, m.act(verb), detail)
 	return nil
 }
 
@@ -260,25 +285,27 @@ func (m *migration) deployKeys(ctx context.Context) error {
 	return nil
 }
 
-// members adds source members that exist on the destination; users come from LDAP, so a failure is only reported.
+// members synchronizes direct memberships for users available on the destination.
 func (m *migration) members(ctx context.Context) error {
 	src, err := m.env.src.Members(ctx, m.srcProj.ID)
 	if err != nil {
 		return fmt.Errorf("source members: %w", err)
 	}
-	have := map[string]bool{}
+	have := map[string]gitlab.Member{}
 	if m.dstProj != nil {
 		dst, err := m.env.dst.Members(ctx, m.dstID())
 		if err != nil {
 			return fmt.Errorf("destination members: %w", err)
 		}
 		for _, mem := range dst {
-			have[mem.Username] = true
+			have[mem.Username] = mem
 		}
 	}
 	for _, mem := range src {
-		if have[mem.Username] {
-			m.row("member", mem.Username, "up to date", "")
+		if existing, exists := have[mem.Username]; exists {
+			if err := m.syncMember(ctx, mem, existing); err != nil {
+				return err
+			}
 			continue
 		}
 		u, err := m.env.dst.UserByUsername(ctx, mem.Username)
@@ -301,5 +328,19 @@ func (m *migration) members(ctx context.Context) error {
 		}
 		m.row("member", mem.Username, m.act("add"), fmt.Sprintf("access level %d", mem.AccessLevel))
 	}
+	return nil
+}
+
+func (m *migration) syncMember(ctx context.Context, src, dst gitlab.Member) error {
+	if dst.AccessLevel == src.AccessLevel && deref(dst.ExpiresAt) == deref(src.ExpiresAt) {
+		m.row("member", src.Username, "up to date", "")
+		return nil
+	}
+	if !m.opts.dryRun {
+		if err := m.env.dst.UpdateMember(ctx, m.dstID(), dst.ID, src.AccessLevel, src.ExpiresAt); err != nil {
+			return fmt.Errorf("member %s: %w", src.Username, err)
+		}
+	}
+	m.row("member", src.Username, m.act("update"), fmt.Sprintf("access level %d", src.AccessLevel))
 	return nil
 }

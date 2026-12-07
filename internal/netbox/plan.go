@@ -250,6 +250,9 @@ func (x *index) key(m *Model, o Object) (string, bool) {
 }
 
 func (x *index) value(f Field, o Object) any {
+	if jsonFields[f.Name] {
+		return o[f.Name]
+	}
 	switch f.Kind {
 	case kindGeneric:
 		ct, _ := o[f.Name+"_type"].(string)
@@ -368,6 +371,12 @@ func equalValues(a, b any) bool {
 func (p *planner) diff(fields []Field, src, dst Object) []string {
 	var out []string
 	for _, f := range fields {
+		if jsonFields[f.Name] {
+			if canon(src[f.Name]) != canon(dst[f.Name]) {
+				out = append(out, f.Name)
+			}
+			continue
+		}
 		if f.Name == "custom_fields" {
 			sc, _ := src["custom_fields"].(map[string]any)
 			dc, _ := dst["custom_fields"].(map[string]any)
@@ -404,6 +413,9 @@ type target struct{ ep, id string }
 func (p *planner) refsIn(fields []Field, o Object) []target {
 	var out []target
 	for _, f := range fields {
+		if jsonFields[f.Name] {
+			continue
+		}
 		if f.Kind == kindGeneric {
 			ct, _ := o[f.Name+"_type"].(string)
 			if ct == "" {

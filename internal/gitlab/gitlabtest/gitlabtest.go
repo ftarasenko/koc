@@ -46,7 +46,8 @@ type Server struct {
 	users    map[string]*gitlab.User
 	keys     []*gitlab.DeployKey // instance-wide deploy key records
 	// Requests counts calls by "METHOD path-pattern", for asserting what was written.
-	Requests map[string]int
+	Requests              map[string]int
+	FailScheduleVariables int
 }
 
 // Project is a fake project and everything hanging off it.

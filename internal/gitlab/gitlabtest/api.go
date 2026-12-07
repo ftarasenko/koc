@@ -157,6 +157,8 @@ func (s *Server) projectAPI(w http.ResponseWriter, r *http.Request, p *Project, 
 		page(w, r, p.Members)
 	case sub == "members" && r.Method == http.MethodPost:
 		s.addMember(w, r, p)
+	case len(seg) == 2 && seg[0] == "members" && r.Method == http.MethodPut:
+		s.updateMember(w, r, p, seg[1])
 	case sub == "merge_requests" && r.Method == http.MethodGet:
 		w.Header().Set("X-Total", strconv.Itoa(p.OpenMRs))
 		writeJSON(w, http.StatusOK, []any{})
@@ -180,6 +182,25 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request, p *Project) {
 		}
 	}
 	notFound(w, "User")
+}
+
+func (s *Server) updateMember(w http.ResponseWriter, r *http.Request, p *Project, idText string) {
+	id, _ := strconv.Atoi(idText)
+	for i := range p.Members {
+		if p.Members[i].ID != id {
+			continue
+		}
+		s.count(r, "members")
+		body := decode(r)
+		p.Members[i].AccessLevel = num(body, "access_level")
+		p.Members[i].ExpiresAt = nil
+		if expiry := str(body, "expires_at"); expiry != "" {
+			p.Members[i].ExpiresAt = &expiry
+		}
+		writeJSON(w, http.StatusOK, p.Members[i])
+		return
+	}
+	notFound(w, "Member")
 }
 
 func levelOr(body map[string]any, k string, def int) int {
@@ -307,6 +328,10 @@ func (s *Server) schedulesAPI(w http.ResponseWriter, r *http.Request, p *Project
 		n, _ := strconv.Atoi(id)
 		return slices.IndexFunc(p.Schedules, func(sc gitlab.Schedule) bool { return sc.ID == n })
 	}
+	if len(seg) >= 3 && seg[2] == "variables" {
+		s.scheduleVariableAPI(w, r, p, seg, find(seg[1]))
+		return
+	}
 	switch {
 	case len(seg) == 1 && r.Method == http.MethodGet:
 		out := make([]gitlab.Schedule, len(p.Schedules))
@@ -337,11 +362,34 @@ func (s *Server) schedulesAPI(w http.ResponseWriter, r *http.Request, p *Project
 			sc.Variables = []gitlab.ScheduleVariable{}
 		}
 		writeJSON(w, http.StatusOK, sc)
-	case len(seg) == 3 && seg[2] == "variables" && r.Method == http.MethodPost:
-		s.count(r, "pipeline_schedule_variables")
+	case len(seg) == 2 && r.Method == http.MethodPut:
 		i := find(seg[1])
 		if i < 0 {
 			notFound(w, "Pipeline Schedule")
+			return
+		}
+		s.count(r, "pipeline_schedules")
+		body := decode(r)
+		p.Schedules[i].CronTimezone = str(body, "cron_timezone")
+		p.Schedules[i].Active = boolean(body, "active")
+		writeJSON(w, http.StatusOK, p.Schedules[i])
+
+	default:
+		notFound(w, "")
+	}
+}
+
+func (s *Server) scheduleVariableAPI(w http.ResponseWriter, r *http.Request, p *Project, seg []string, i int) {
+	if i < 0 {
+		notFound(w, "Pipeline Schedule")
+		return
+	}
+	switch {
+	case len(seg) == 3 && r.Method == http.MethodPost:
+		s.count(r, "pipeline_schedule_variables")
+		if s.FailScheduleVariables > 0 {
+			s.FailScheduleVariables--
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"message": "temporarily unavailable"})
 			return
 		}
 		body := decode(r)
@@ -351,6 +399,20 @@ func (s *Server) schedulesAPI(w http.ResponseWriter, r *http.Request, p *Project
 		}
 		p.Schedules[i].Variables = append(p.Schedules[i].Variables, v)
 		writeJSON(w, http.StatusCreated, v)
+	case len(seg) == 4 && r.Method == http.MethodPut:
+		key := unescape(seg[3])
+		for j := range p.Schedules[i].Variables {
+			v := &p.Schedules[i].Variables[j]
+			if v.Key != key {
+				continue
+			}
+			s.count(r, "pipeline_schedule_variables")
+			body := decode(r)
+			v.Value, v.VariableType = str(body, "value"), str(body, "variable_type")
+			writeJSON(w, http.StatusOK, v)
+			return
+		}
+		notFound(w, "Pipeline Schedule Variable")
 	default:
 		notFound(w, "")
 	}

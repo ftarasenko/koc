@@ -401,6 +401,26 @@ func TestMigrate_RerunOnEmptyProject(t *testing.T) {
 	wantAction(t, rows, "protected branch", "master", "replaced")
 }
 
+// GitLab's first-push worker runs after the push returns and resets HEAD to the
+// branch it saw then; a default other than "master" must survive it.
+func TestMigrate_DefaultBranchSurvivesFirstPush(t *testing.T) {
+	src, sp := seedSource(t)
+	sp.DefaultBranch = "customer/tuning"
+	dst := seedDestination(t)
+	if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	dp := dst.Project("project_k/deployments/region-a")
+	if dp.DefaultBranch != "customer/tuning" {
+		t.Errorf("default branch %q, want customer/tuning", dp.DefaultBranch)
+	}
+	for _, b := range dp.Protected {
+		if b.Name == "customer/tuning" {
+			t.Error("GitLab's first-push rule on customer/tuning was kept; the source covers it with customer/* only")
+		}
+	}
+}
+
 func TestMigrate_VariableEdgeCases(t *testing.T) {
 	src, sp := seedSource(t)
 	dst := seedDestination(t)

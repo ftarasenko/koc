@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,6 +69,8 @@ type Project struct {
 	// LFS is the project's LFS store, sha256 hex → content.
 	LFS           map[string][]byte
 	autoProtected bool
+	// postReceive is the default branch a first push's worker will still apply.
+	postReceive string
 }
 
 // FullPath is namespace/path.
@@ -155,6 +158,12 @@ func (s *Server) createProject(namespace, name, path string, attrs map[string]an
 	for _, kv := range [][2]string{{"http.receivepack", "true"}, {"receive.advertisePushOptions", "true"}} {
 		if out, err := gitCmd("--git-dir", dir, "config", kv[0], kv[1]).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("git config: %w: %s", err, out)
+		}
+	}
+	if b, ok := p.Attrs["default_branch"].(string); ok && b != "" {
+		delete(p.Attrs, "default_branch")
+		if _, err := s.git(p, "symbolic-ref", "HEAD", "refs/heads/"+b); err != nil {
+			return nil, err
 		}
 	}
 	s.projects[p.ID] = p
@@ -295,6 +304,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.api(w, r, rest) //nolint:contextcheck // the fake runs git to completion whatever the request does
+		s.runPostReceive()
 		return
 	}
 	if s.serveLFS(w, r) {
@@ -316,8 +326,8 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		full := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".git/git-receive-pack")
-		if p := s.byPath(full); p != nil {
-			s.settleDefault(p) //nolint:contextcheck // the fake runs git to completion whatever the request does
+		if p := s.byPath(full); p != nil && p.DefaultBranch == "" && !p.autoProtected {
+			p.postReceive = s.firstPushDefault(p) //nolint:contextcheck // the fake runs git to completion whatever the request does
 		}
 	}
 }
@@ -330,31 +340,54 @@ func gitPath() string {
 	return p
 }
 
-// settleDefault mirrors GitLab on a first push: the default branch becomes "master" or the first
-// branch, protected with the instance defaults.
+// settleDefault mirrors GitLab on a first push: the default branch becomes the
+// one HEAD names, else "master" or the first branch, protected with the instance defaults.
 func (s *Server) settleDefault(p *Project) {
 	if p.DefaultBranch != "" {
 		return
 	}
+	if b := s.firstPushDefault(p); b != "" {
+		s.applyDefault(p, b)
+	}
+}
+
+func (s *Server) firstPushDefault(p *Project) string {
 	out, err := s.git(p, "for-each-ref", "--format=%(refname:short)", "refs/heads")
 	if err != nil || out == "" {
-		return
+		return ""
 	}
 	branches := strings.Split(out, "\n")
-	p.DefaultBranch = branches[0]
-	for _, b := range branches {
-		if b == "master" {
-			p.DefaultBranch = b
-		}
+	head, _ := s.git(p, "symbolic-ref", "--short", "HEAD")
+	if slices.Contains(branches, head) {
+		return head
 	}
-	if !p.autoProtected && !hasProtection(p, p.DefaultBranch) {
+	if slices.Contains(branches, "master") {
+		return "master"
+	}
+	return branches[0]
+}
+
+func (s *Server) applyDefault(p *Project, branch string) {
+	p.DefaultBranch = branch
+	if !p.autoProtected && !hasProtection(p, branch) {
 		p.Protected = append(p.Protected, gitlab.ProtectedBranch{
-			ID: s.id(), Name: p.DefaultBranch,
+			ID: s.id(), Name: branch,
 			PushAccessLevels:  []gitlab.AccessLevel{{AccessLevel: 40}},
 			MergeAccessLevels: []gitlab.AccessLevel{{AccessLevel: 40}},
 		})
 	}
 	p.autoProtected = true
+}
+
+// runPostReceive applies first-push workers after the API request that follows
+// the push: GitLab runs them later and resets HEAD to the branch they saw then.
+func (s *Server) runPostReceive() {
+	for _, p := range s.projects {
+		if p.postReceive != "" {
+			s.applyDefault(p, p.postReceive)
+			p.postReceive = ""
+		}
+	}
 }
 
 func hasProtection(p *Project, name string) bool {

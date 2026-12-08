@@ -417,6 +417,11 @@ func (m *migration) createProject(ctx context.Context, namespaceID int) error {
 			attrs[k] = v
 		}
 	}
+	// HEAD must name it before the push: GitLab's first-push worker runs later
+	// and resets HEAD to the branch it saw, undoing a default set after the push.
+	if b := m.srcProj.DefaultBranch; b != "" {
+		attrs["default_branch"] = b
+	}
 	p, err := m.env.dst.CreateProject(ctx, attrs)
 	if err != nil {
 		return fmt.Errorf("creating the destination project: %w", err)

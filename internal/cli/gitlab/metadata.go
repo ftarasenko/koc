@@ -130,11 +130,21 @@ func (m *migration) protectedBranches(ctx context.Context) error {
 			have[b.Name] = b
 		}
 	}
+	inSource := map[string]bool{}
 	for _, b := range src {
+		inSource[b.Name] = true
 		existing, exists := have[b.Name]
 		if err := m.protectBranch(ctx, b, existing, exists); err != nil {
 			return fmt.Errorf("protected branch %s: %w", b.Name, err)
 		}
+	}
+	if auto, ok := have[m.srcProj.DefaultBranch]; ok && m.fresh && !inSource[auto.Name] {
+		if !m.opts.dryRun {
+			if err := m.env.dst.UnprotectBranch(ctx, m.dstID(), auto.Name); err != nil {
+				return fmt.Errorf("protected branch %s: %w", auto.Name, err)
+			}
+		}
+		m.row("protected branch", auto.Name, m.act("remove"), levelsDetail(auto)+" (the instance default; the source has no such rule)")
 	}
 	return nil
 }

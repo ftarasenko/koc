@@ -3,8 +3,10 @@ package netbox_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +25,7 @@ func choice(v string) map[string]any { return map[string]any{"value": v, "label"
 // seed fills a source NetBox 4.3 with a region whose objects reference each
 // other in every way the apply has to handle.
 func seed(s *netboxtest.Server) {
+	s.Add("extras/custom-fields", O{"name": "owner", "type": choice("object"), "related_object_type": "tenancy.tenant"})
 	tag := s.Add("extras/tags", O{"name": "prod", "slug": "prod"})
 	rg := s.Add("dcim/regions", O{"name": "R1", "slug": "r1", "parent": nil})
 	sub := s.Add("dcim/regions", O{"name": "R1a", "slug": "r1a", "parent": ref(rg)})
@@ -407,4 +410,135 @@ func TestApplyUpdatesJSONData(t *testing.T) {
 		t.Fatalf("data = %s", got)
 	}
 	requireConverged(t, sc, dc)
+}
+
+func TestPreviewApplyDuplicateKeys(t *testing.T) {
+	src, dst, sc, dc := pair(t)
+	src.Add("dcim/sites", O{"name": "duplicate", "slug": "s1"})
+	preview := planAfter(t, sc, dc)
+	applied := apply(t, sc, dc)
+	for _, p := range []*netbox.Plan{preview, applied} {
+		for _, c := range p.Changes {
+			if c.Endpoint == "dcim/sites" && c.Action != netbox.ActionAmbiguous {
+				t.Errorf("duplicate decision = %+v", c)
+			}
+		}
+	}
+	if len(dst.Objects("dcim/sites")) != 0 {
+		t.Fatal("ambiguous sites were written")
+	}
+}
+
+func TestModuleBayDecisionsMatchPreview(t *testing.T) {
+	for _, mode := range []string{"duplicate source", "duplicate destination", "moved between modules"} {
+		t.Run(mode, func(t *testing.T) {
+			src, dst, sc, dc := pair(t)
+			dev := src.Objects("dcim/devices")[0]
+			mfr := src.Objects("dcim/manufacturers")[0]
+			mt := src.Add("dcim/module-types", O{"model": "carrier", "manufacturer": ref(mfr)})
+			var mods []O
+			for _, name := range []string{"one", "two"} {
+				bay := src.Add("dcim/module-bays", O{"name": name, "device": ref(dev)})
+				mods = append(mods, src.Add("dcim/modules", O{"device": ref(dev), "module_bay": ref(bay), "module_type": ref(mt), "status": choice("active")}))
+			}
+			sub := src.Add("dcim/module-bays", O{"name": "sub", "device": ref(dev), "module": ref(mods[0])})
+			apply(t, sc, dc)
+			switch mode {
+			case "duplicate source":
+				src.Add("dcim/module-bays", O{"name": "sub", "device": ref(dev), "module": ref(mods[0])})
+			case "duplicate destination":
+				for _, b := range dst.Objects("dcim/module-bays") {
+					if b["name"] == "sub" {
+						dst.Add("dcim/module-bays", O{"name": "sub", "device": b["device"], "module": b["module"]})
+						break
+					}
+				}
+				sub["description"] = "updated"
+			default:
+				sub["module"] = ref(mods[1])
+			}
+			preview := planAfter(t, sc, dc)
+			applied := apply(t, sc, dc)
+			for _, p := range []*netbox.Plan{preview, applied} {
+				for _, c := range p.Changes {
+					if c.Endpoint == "dcim/module-bays" && strings.HasSuffix(c.Object, " / sub") {
+						if mode != "moved between modules" && c.Action != netbox.ActionAmbiguous {
+							t.Errorf("%s: %+v", mode, c)
+						}
+						if mode == "moved between modules" && c.Action != netbox.ActionUpdate && c.Action != netbox.ActionUpdated {
+							t.Errorf("move: %+v", c)
+						}
+					}
+				}
+			}
+			if mode == "moved between modules" && len(dst.Objects("dcim/module-bays")) != 3 {
+				t.Fatal("moved bay duplicated")
+			}
+		})
+	}
+}
+
+func TestApplyRemapsCustomFieldDefaults(t *testing.T) {
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprint(multi), func(t *testing.T) {
+			src, dst, sc, dc := pair(t)
+			site := src.Objects("dcim/sites")[0]
+			dst.Add("dcim/sites", O{"name": "destination-only", "slug": "destination-only"})
+			typ := "object"
+			value := site["id"]
+			if multi {
+				typ = "multiobject"
+				value = []any{site["id"]}
+			}
+			src.Add("extras/custom-fields", O{"name": "preferred_site", "type": choice(typ), "related_object_type": "dcim.site", "default": value})
+			apply(t, sc, dc)
+			var want any
+			for _, o := range dst.Objects("dcim/sites") {
+				if o["slug"] == "s1" {
+					want = o["id"]
+				}
+			}
+			if multi {
+				want = []any{want}
+			}
+			for _, o := range dst.Objects("extras/custom-fields") {
+				if o["name"] == "preferred_site" {
+					got, _ := json.Marshal(o["default"])
+					expected, _ := json.Marshal(want)
+					if string(got) != string(expected) {
+						t.Fatalf("default=%s want=%s", got, expected)
+					}
+				}
+			}
+			requireConverged(t, sc, dc)
+		})
+	}
+}
+
+func TestCancellationDuringFinalWritePropagates(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			cancel()
+			return
+		}
+		_, _ = w.Write([]byte(`{"count":1,"next":null,"results":[{"id":1,"name":"context","data":{"v":"old"}}]}`))
+	}))
+	defer server.Close()
+	reg, err := netbox.NewRegistry("4.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := reg.Model("extras/config-contexts")
+	model.Deferred["data"] = true
+	reg.Models = []*netbox.Model{model}
+	c, err := netbox.New(netbox.Config{URL: server.URL, Token: "synthetic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = netbox.Apply(ctx, reg, c, c, "4.3.5", "4.6.0", netbox.Snapshot{"extras/config-contexts": {O{"id": json.Number("2"), "name": "context", "data": map[string]any{"v": "new"}}}}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("final-write cancellation = %v", err)
+	}
 }

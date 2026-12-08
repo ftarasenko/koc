@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -100,7 +99,7 @@ func frontPortRule(endpoint, rearEndpoint string) rule {
 			out := slices.DeleteFunc(slices.Clone(fs), func(f Field) bool {
 				return f.Name == "rear_port" || f.Name == "rear_port_position"
 			})
-			return append(out, Field{Name: "positions"}, Field{Name: "rear_ports"})
+			return append(out, Field{Name: "positions"}, Field{Name: "rear_ports", Kind: kindRearPorts, Target: rearEndpoint})
 		},
 		src: func(o Object) {
 			rp, pos := o["rear_port"], o["rear_port_position"]
@@ -212,17 +211,6 @@ func (p *planner) looseMatch(m *Model, o Object, dst []Object, srcKeys, taken ma
 	return found
 }
 
-// looseKey is the destination key of o's loose match, else k.
-func (p *planner) looseKey(m *Model, o Object, k string, dst []Object, srcKeys, taken map[string]bool) string {
-	d := p.looseMatch(m, o, dst, srcKeys, taken)
-	if d == nil {
-		return k
-	}
-	taken[idString(d["id"])] = true
-	dk, _ := p.dst.key(m, d)
-	return dk
-}
-
 // key is m's natural key of o; ok is false when a required part is empty.
 func (x *index) key(m *Model, o Object) (string, bool) {
 	var b strings.Builder
@@ -247,84 +235,6 @@ func (x *index) key(m *Model, o Object) (string, bool) {
 	}
 	b.WriteString("}")
 	return b.String(), ok
-}
-
-func (x *index) value(f Field, o Object) any {
-	if jsonFields[f.Name] {
-		return o[f.Name]
-	}
-	switch f.Kind {
-	case kindGeneric:
-		ct, _ := o[f.Name+"_type"].(string)
-		if ct == "" {
-			return nil
-		}
-		return x.generic(ct, o[f.Name+"_id"])
-	case kindFile:
-		// the URL names the instance and NetBox may rename the file, so only
-		// its presence is compared
-		if isEmpty(o[f.Name]) {
-			return nil
-		}
-		return true
-	default:
-		return x.norm(o[f.Name])
-	}
-}
-
-func (x *index) generic(ct string, id any) string {
-	t := x.reg.ByContentType(ct)
-	if t == nil {
-		return ct + "{?}"
-	}
-	return x.ref(t.Endpoint, idString(id))
-}
-
-// norm rewrites a value so both sides compare equal when they mean the same:
-// references become natural keys, choices their value, lists are sorted.
-func (x *index) norm(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		return x.normMap(t)
-	case []any:
-		out := make([]any, len(t))
-		for i, val := range t {
-			out[i] = x.norm(val)
-		}
-		sort.Slice(out, func(i, j int) bool { return canon(out[i]) < canon(out[j]) })
-		return out
-	case json.Number:
-		if f, err := t.Float64(); err == nil {
-			return json.Number(strconv.FormatFloat(f, 'f', -1, 64))
-		}
-		return t
-	}
-	return v
-}
-
-func (x *index) normMap(t map[string]any) any {
-	if ct, ok := t["object_type"].(string); ok && t["object_id"] != nil {
-		return x.generic(ct, t["object_id"])
-	}
-	if u, ok := t["url"].(string); ok && t["id"] != nil {
-		if ep := endpointOf(u); ep != "" {
-			return x.ref(ep, idString(t["id"]))
-		}
-	}
-	if _, ok := t["value"]; ok && len(t) <= 2 {
-		if _, ok := t["label"]; ok || len(t) == 1 {
-			return x.norm(t["value"])
-		}
-	}
-	out := make(map[string]any, len(t))
-	for k, val := range t {
-		switch k {
-		case "id", "url", "display", "display_url":
-			continue
-		}
-		out[k] = x.norm(val)
-	}
-	return out
 }
 
 func canon(v any) string {
@@ -371,7 +281,10 @@ func equalValues(a, b any) bool {
 func (p *planner) diff(fields []Field, src, dst Object) []string {
 	var out []string
 	for _, f := range fields {
-		if jsonFields[f.Name] {
+		if f.Kind == kindCustomDefault {
+			f = p.src.definitionField(src, f.Name)
+		}
+		if f.Kind == kindJSON {
 			if canon(src[f.Name]) != canon(dst[f.Name]) {
 				out = append(out, f.Name)
 			}
@@ -381,7 +294,7 @@ func (p *planner) diff(fields []Field, src, dst Object) []string {
 			sc, _ := src["custom_fields"].(map[string]any)
 			dc, _ := dst["custom_fields"].(map[string]any)
 			for _, k := range slices.Sorted(maps.Keys(sc)) {
-				if !equalValues(p.src.norm(sc[k]), p.dst.norm(dc[k])) {
+				if !equalField(p.src.customField(k), p.src.customValue(k, sc[k]), p.dst.customValue(k, dc[k])) {
 					out = append(out, "custom_fields."+k)
 				}
 			}
@@ -413,48 +326,7 @@ type target struct{ ep, id string }
 func (p *planner) refsIn(fields []Field, o Object) []target {
 	var out []target
 	for _, f := range fields {
-		if jsonFields[f.Name] {
-			continue
-		}
-		if f.Kind == kindGeneric {
-			ct, _ := o[f.Name+"_type"].(string)
-			if ct == "" {
-				continue
-			}
-			ep := ct
-			if t := p.reg.ByContentType(ct); t != nil {
-				ep = t.Endpoint
-			}
-			out = append(out, target{ep, idString(o[f.Name+"_id"])})
-			continue
-		}
-		out = p.walkRefs(o[f.Name], out)
-	}
-	return out
-}
-
-func (p *planner) walkRefs(v any, out []target) []target {
-	switch t := v.(type) {
-	case map[string]any:
-		if ct, ok := t["object_type"].(string); ok && t["object_id"] != nil {
-			ep := ct
-			if m := p.reg.ByContentType(ct); m != nil {
-				ep = m.Endpoint
-			}
-			return append(out, target{ep, idString(t["object_id"])})
-		}
-		if u, ok := t["url"].(string); ok && t["id"] != nil {
-			if ep := endpointOf(u); ep != "" {
-				return append(out, target{ep, idString(t["id"])})
-			}
-		}
-		for _, val := range t {
-			out = p.walkRefs(val, out)
-		}
-	case []any:
-		for _, val := range t {
-			out = p.walkRefs(val, out)
-		}
+		out = append(out, p.src.fieldRefs(f, o[f.Name], o)...)
 	}
 	return out
 }
@@ -611,66 +483,33 @@ func BuildPlan(reg *Registry, srcVersion, dstVersion string, src, dst Snapshot, 
 }
 
 func (p *planner) planModel(m *Model, fields []Field, src, dst []Object, s *Summary, plan *Plan) {
-	dstByKey := map[string][]Object{}
-	for _, o := range dst {
-		if k, ok := p.dst.key(m, o); ok {
-			dstByKey[k] = append(dstByKey[k], o)
-		}
-	}
-	srcByKey := map[string]int{}
+	matcher := p.matcher(m, src, dst)
+	matched := map[string]bool{}
 	for _, o := range src {
-		if k, ok := p.src.key(m, o); ok {
-			srcByKey[k]++
+		d := matcher.decide(o, fields)
+		if d.Destination != nil {
+			matched[idString(d.Destination["id"])] = true
 		}
-	}
-	matched, taken := map[string]bool{}, map[string]bool{}
-	srcKeys := map[string]bool{}
-	for k := range srcByKey {
-		srcKeys[k] = true
-	}
-	for _, o := range src {
-		c := Change{Endpoint: m.Endpoint, Object: describe(m.Endpoint, o)}
-		k, ok := p.src.key(m, o)
-		if ok && len(dstByKey[k]) == 0 && p.unresolved[m.Endpoint+"#"+idString(o["id"])] == "" {
-			k = p.looseKey(m, o, k, dst, srcKeys, taken)
-		}
-		switch {
-		case !ok:
-			c.Action, c.Detail = ActionNoKey, "a key field is empty: "+strings.Join(m.Key, ", ")
-			s.Unmatched++
-		case srcByKey[k] > 1:
-			c.Action, c.Detail = ActionAmbiguous, fmt.Sprintf("%d source objects share its key", srcByKey[k])
-			s.Unmatched++
-		case p.unresolved[m.Endpoint+"#"+idString(o["id"])] != "":
-			c.Action, c.Detail = ActionUnresolved, p.unresolved[m.Endpoint+"#"+idString(o["id"])]
-			s.Unmatched++
-		case len(dstByKey[k]) > 1:
-			c.Action, c.Detail = ActionAmbiguous, fmt.Sprintf("%d destination objects share its key", len(dstByKey[k]))
-			s.Unmatched++
-			matched[k] = true
-		case len(dstByKey[k]) == 0:
-			c.Action = ActionCreate
+		switch d.Action {
+		case ActionCreate:
 			p.created[m.Endpoint+"#"+idString(o["id"])] = true
 			if p.fromTemplate(m.Endpoint, o) {
-				c.Detail = "comes with its parent from the type's template"
+				d.Detail = "comes with its parent from the type's template"
 				s.FromTemplate++
 			}
 			s.Create++
+		case ActionUpdate:
+			s.Update++
+		case ActionSame:
+			s.Same++
 		default:
-			matched[k] = true
-			if d := p.diff(fields, o, dstByKey[k][0]); len(d) > 0 {
-				c.Action, c.Detail = ActionUpdate, strings.Join(d, ", ")
-				s.Update++
-			} else {
-				c.Action = ActionSame
-				s.Same++
-			}
+			s.Unmatched++
 		}
-		plan.Changes = append(plan.Changes, c)
+		plan.Changes = append(plan.Changes, d.Change)
 	}
-	for k, objs := range dstByKey {
-		if !matched[k] {
-			s.DestinationOnly += len(objs)
+	for _, o := range dst {
+		if !matched[idString(o["id"])] {
+			s.DestinationOnly++
 		}
 	}
 }
@@ -750,4 +589,20 @@ func versionParts(v string) [3]int {
 		out[i], _ = strconv.Atoi(p)
 	}
 	return out
+}
+
+// Unmatched counts required objects without a usable destination match.
+func (p *Plan) Unmatched() int {
+	n := 0
+	for _, s := range p.Summaries {
+		n += s.Unmatched
+	}
+	return n
+}
+
+func equalField(f Field, a, b any) bool {
+	if f.Kind == kindJSON {
+		return canon(a) == canon(b)
+	}
+	return equalValues(a, b)
 }

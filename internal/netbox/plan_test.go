@@ -35,6 +35,7 @@ func choice(v string) map[string]any { return map[string]any{"value": v, "label"
 // interface from its type's template, and an IP on that interface.
 func region(offset int, mtu string) *side {
 	s := &side{snap: Snapshot{}, offset: offset}
+	s.add("extras/custom-fields", Object{"name": "owner", "type": choice("object"), "related_object_type": "tenancy.tenant"})
 	site := s.add("dcim/sites", Object{"name": "Site 1", "slug": "site-1", "status": choice("active")})
 	mfr := s.add("dcim/manufacturers", Object{"name": "Acme", "slug": "acme"})
 	dt := s.add("dcim/device-types", Object{"model": "S1", "slug": "s1", "manufacturer": ref(mfr), "display": "S1"})

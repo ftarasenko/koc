@@ -22,13 +22,14 @@ import (
 )
 
 type schema struct {
-	Ref        string             `json:"$ref"`
-	Type       string             `json:"type"`
-	Items      *schema            `json:"items"`
-	AllOf      []*schema          `json:"allOf"`
-	OneOf      []*schema          `json:"oneOf"`
-	Properties map[string]*schema `json:"properties"`
-	ReadOnly   bool               `json:"readOnly"`
+	Ref         string             `json:"$ref"`
+	Type        string             `json:"type"`
+	Items       *schema            `json:"items"`
+	AllOf       []*schema          `json:"allOf"`
+	OneOf       []*schema          `json:"oneOf"`
+	Properties  map[string]*schema `json:"properties"`
+	UniqueItems bool               `json:"uniqueItems"`
+	ReadOnly    bool               `json:"readOnly"`
 }
 
 type operation struct {
@@ -162,6 +163,22 @@ func main() {
 			default:
 				kind = "kindRef"
 				target = modelToEP[modelName(target)]
+			}
+			if kind == "kindValue" && rs != nil {
+				switch {
+				case e.name == "extras/custom-fields" && n == "default":
+					kind = "kindCustomDefault"
+				case n == "custom_fields":
+					kind = "kindCustom"
+				case rs.Properties["value"] != nil:
+					kind = "kindChoice"
+				case rs.Type == "array" && (rs.UniqueItems || n == "object_types" || n == "related_object_types"):
+					kind = "kindSet"
+				case rs.Type == "array":
+					kind = "kindJSON"
+				case rs.Type == "object" || rs.Type == "":
+					kind = "kindJSON"
+				}
 			}
 			if target != "" {
 				fmt.Printf("\t\t{Name: %q, Kind: %s, Target: %q},\n", n, kind, target)

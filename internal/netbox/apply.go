@@ -18,12 +18,6 @@ const (
 	ActionFailed  Action = "failed"
 )
 
-// jsonFields hold free-form JSON: their maps are data, never references or choices.
-var jsonFields = map[string]bool{
-	"local_context_data": true, "data": true, "parameters": true, "constraints": true,
-	"default": true, "related_object_filter": true, "conditions": true, "action_data": true,
-}
-
 // applier writes a source snapshot into the destination. It matches objects by
 // natural key against the destination as it is when each endpoint's turn comes,
 // so a rerun after a failure, or over a partly filled destination, continues
@@ -37,10 +31,8 @@ type applier struct {
 	// ids maps "endpoint#source id" to the destination id.
 	ids     map[string]string
 	changes map[string]*Change
-	// srcKeys and taken serve looseMatch for the model pass 1 is on.
-	srcKeys, taken map[string]bool
-	userID         string // the destination token's user, once asked
-	order          []string
+	userID  string // the destination token's user, once asked
+	order   []string
 }
 
 // Apply moves src into the destination behind dst: pass 1 creates and updates
@@ -84,6 +76,9 @@ func Apply(ctx context.Context, reg *Registry, srcC, dstC *Client, srcVersion, d
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return a.result(reg, src, srcCounts), nil
 }
 
@@ -105,6 +100,7 @@ func (a *applier) refresh(ctx context.Context, m *Model) error {
 		ids[idString(o["id"])] = o
 	}
 	a.dst.byID[m.Endpoint] = ids
+	a.dst.memo = map[string]string{}
 	return nil
 }
 
@@ -127,18 +123,7 @@ func (a *applier) pass1(ctx context.Context, m *Model, objs []Object) error {
 	if err := a.refresh(ctx, m); err != nil {
 		return err
 	}
-	byKey := map[string][]Object{}
-	for _, d := range a.dstSnap[m.Endpoint] {
-		if k, ok := a.dst.key(m, d); ok {
-			byKey[k] = append(byKey[k], d)
-		}
-	}
-	a.srcKeys, a.taken = map[string]bool{}, map[string]bool{}
-	for _, o := range objs {
-		if k, ok := a.src.key(m, o); ok {
-			a.srcKeys[k] = true
-		}
-	}
+	matcher := a.matcher(m, objs, a.dstSnap[m.Endpoint])
 	fields := slices.DeleteFunc(slices.Clone(a.fields[m.Endpoint]), func(f Field) bool { return m.Deferred[f.Name] })
 	if m.Endpoint == "dcim/modules" {
 		objs = a.byNesting(objs)
@@ -147,7 +132,7 @@ func (a *applier) pass1(ctx context.Context, m *Model, objs []Object) error {
 		if m.Endpoint == "dcim/module-bays" && refID(o["module"]) != "" {
 			continue // placed with its module, see moduleBays
 		}
-		a.place(ctx, m, fields, byKey, o)
+		a.place(ctx, m, fields, matcher, o)
 		if m.Endpoint == "dcim/modules" && a.ids[m.Endpoint+"#"+idString(o["id"])] != "" {
 			if err := a.moduleBays(ctx, o); err != nil {
 				return err
@@ -161,26 +146,12 @@ func (a *applier) pass1(ctx context.Context, m *Model, objs []Object) error {
 }
 
 // place creates source object o, or updates the destination object with its key.
-func (a *applier) place(ctx context.Context, m *Model, fields []Field, byKey map[string][]Object, o Object) {
+func (a *applier) place(ctx context.Context, m *Model, fields []Field, matcher *modelMatcher, o Object) {
 	self := m.Endpoint + "#" + idString(o["id"])
-	if reason := a.unresolved[self]; reason != "" {
-		action := ActionUnresolved
-		if _, ok := a.src.key(m, o); !ok {
-			action = ActionNoKey
-		}
-		a.record(m, o, action, reason)
-		return
-	}
-	k, _ := a.src.key(m, o)
-	match := byKey[k]
-	if len(match) == 0 {
-		if d := a.looseMatch(m, o, a.dstSnap[m.Endpoint], a.srcKeys, a.taken); d != nil {
-			a.taken[idString(d["id"])] = true
-			match = []Object{d}
-		}
-	}
-	switch len(match) {
-	case 0:
+	d := matcher.decide(o, fields)
+	switch d.Action {
+
+	case ActionCreate:
 		created, err := a.create(ctx, m, fields, o)
 		// an object whose file failed to upload exists all the same
 		if created != nil {
@@ -190,18 +161,18 @@ func (a *applier) place(ctx context.Context, m *Model, fields []Field, byKey map
 			a.ids[self] = idString(created["id"])
 			a.dstSnap[m.Endpoint] = append(a.dstSnap[m.Endpoint], created)
 			a.dst.byID[m.Endpoint][idString(created["id"])] = created
-			byKey[k] = []Object{created}
+			matcher.added(d.Key, created)
 		}
 		if err != nil {
 			a.record(m, o, ActionFailed, err.Error())
 			return
 		}
 		a.record(m, o, ActionCreated, "")
-	case 1:
-		a.ids[self] = idString(match[0]["id"])
-		a.update(ctx, m, fields, o, match[0], true)
+	case ActionUpdate, ActionSame:
+		a.ids[self] = idString(d.Destination["id"])
+		a.update(ctx, m, fields, o, d.Destination, true)
 	default:
-		a.record(m, o, ActionAmbiguous, fmt.Sprintf("%d destination objects share its key", len(match)))
+		a.record(m, o, d.Action, d.Detail)
 	}
 }
 
@@ -234,39 +205,16 @@ func (a *applier) moduleBays(ctx context.Context, mod Object) error {
 	if err := a.refresh(ctx, bm); err != nil {
 		return err
 	}
-	dstMod := a.ids["dcim/modules#"+idString(mod["id"])]
 	srcBays := slices.Collect(maps.Values(a.src.byID[bm.Endpoint]))
 	slices.SortFunc(srcBays, func(x, y Object) int { return strings.Compare(idString(x["id"]), idString(y["id"])) })
+	matcher := a.matcher(bm, srcBays, a.dstSnap[bm.Endpoint])
 	for _, o := range srcBays {
 		if refID(o["module"]) != idString(mod["id"]) {
 			continue
 		}
-		self := bm.Endpoint + "#" + idString(o["id"])
-		if reason := a.unresolved[self]; reason != "" {
-			a.record(bm, o, ActionUnresolved, reason)
-			continue
-		}
-		var match Object
-		for _, d := range a.dstSnap[bm.Endpoint] {
-			if refID(d["module"]) == dstMod && fmt.Sprint(d["name"]) == fmt.Sprint(o["name"]) {
-				match = d
-				break
-			}
-		}
-		if match != nil {
-			a.ids[self] = idString(match["id"])
-			a.update(ctx, bm, a.fields[bm.Endpoint], o, match, true)
-			continue
-		}
-		created, err := a.create(ctx, bm, a.fields[bm.Endpoint], o)
-		if err != nil {
-			a.record(bm, o, ActionFailed, err.Error())
-			continue
-		}
-		a.ids[self] = idString(created["id"])
-		a.dst.byID[bm.Endpoint][idString(created["id"])] = created
-		a.record(bm, o, ActionCreated, "")
+		a.place(ctx, bm, a.fields[bm.Endpoint], matcher, o)
 	}
+
 	return nil
 }
 
@@ -450,7 +398,7 @@ func (a *applier) body(m *Model, o Object, names []string, creating, lenient boo
 	for _, name := range names {
 		if cf, ok := strings.CutPrefix(name, "custom_fields."); ok {
 			sc, _ := o["custom_fields"].(map[string]any)
-			v, err := a.write(sc[cf])
+			v, err := a.writeValue(a.src.customField(cf), sc[cf])
 			if errors.Is(err, errLater) && lenient {
 				continue
 			}
@@ -507,7 +455,7 @@ func (a *applier) writeField(f Field, o Object, body map[string]any, creating, l
 		sc, _ := o["custom_fields"].(map[string]any)
 		out := map[string]any{}
 		for k, v := range sc {
-			w, err := a.write(v)
+			w, err := a.writeValue(a.src.customField(k), v)
 			if errors.Is(err, errLater) && lenient {
 				continue
 			}
@@ -517,10 +465,16 @@ func (a *applier) writeField(f Field, o Object, body map[string]any, creating, l
 			out[k] = w
 		}
 		body["custom_fields"] = out
-	case jsonFields[f.Name]:
+	case f.Kind == kindCustomDefault:
+		v, err := a.writeValue(a.src.definitionField(o, f.Name), o[f.Name])
+		if err != nil {
+			return err
+		}
+		body[f.Name] = v
+	case f.Kind == kindJSON:
 		body[f.Name] = o[f.Name]
 	default:
-		v, err := a.write(o[f.Name])
+		v, err := a.writeValue(f, o[f.Name])
 		if err != nil {
 			return err
 		}
@@ -545,56 +499,6 @@ func (a *applier) mapped(ep, srcID string) (string, error) {
 		name = fmt.Sprintf("%s %q", ep, describe(ep, o))
 	}
 	return "", fmt.Errorf("%s is %w", name, errLater)
-}
-
-// write turns a source value into what the destination's API takes:
-// references become destination ids, choices their value.
-func (a *applier) write(v any) (any, error) {
-	switch t := v.(type) {
-	case map[string]any:
-		return a.writeMap(t)
-	case []any:
-		out := make([]any, 0, len(t))
-		for _, val := range t {
-			w, err := a.write(val)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, w)
-		}
-		return out, nil
-	}
-	return v, nil
-}
-
-func (a *applier) writeMap(t map[string]any) (any, error) {
-	if ct, ok := t["object_type"].(string); ok && t["object_id"] != nil {
-		id, err := a.mapped(a.endpointOfType(ct), idString(t["object_id"]))
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"object_type": ct, "object_id": json.Number(id)}, nil
-	}
-	if u, ok := t["url"].(string); ok && t["id"] != nil {
-		if ep := endpointOf(u); ep != "" {
-			id, err := a.mapped(ep, idString(t["id"]))
-			return json.Number(id), err
-		}
-	}
-	if _, ok := t["value"]; ok && len(t) <= 2 {
-		if _, ok := t["label"]; ok || len(t) == 1 {
-			return t["value"], nil
-		}
-	}
-	out := make(map[string]any, len(t))
-	for k, val := range t {
-		w, err := a.write(val)
-		if err != nil {
-			return nil, err
-		}
-		out[k] = w
-	}
-	return out, nil
 }
 
 // selfOrder puts objects before those of the same endpoint that reference
@@ -623,7 +527,7 @@ func (a *applier) selfOrder(m *Model, objs []Object) []Object {
 		}
 		state[id] = 1
 		for _, f := range self {
-			for _, t := range a.walkRefs(o[f.Name], nil) {
+			for _, t := range a.src.fieldRefs(f, o[f.Name], o) {
 				if dep := byID[t.id]; dep != nil && t.ep == m.Endpoint {
 					visit(dep)
 				}

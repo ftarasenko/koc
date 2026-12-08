@@ -10,6 +10,7 @@ import (
 // endpoint with at least two objects so a relation can be pointed elsewhere.
 func richRegion() Snapshot {
 	s := &side{snap: Snapshot{}}
+	s.add("extras/custom-fields", Object{"name": "owner", "type": choice("object"), "related_object_type": "tenancy.tenant"})
 	tagA := s.add("extras/tags", Object{"name": "a", "slug": "a"})
 	s.add("extras/tags", Object{"name": "b", "slug": "b"})
 	rg := s.add("dcim/regions", Object{"name": "R1", "slug": "r1", "parent": nil})
@@ -237,7 +238,7 @@ func mutate(reg *Registry, base Snapshot, f Field, o Object) bool {
 				}
 			}
 		}
-	case kindValue:
+	case kindCustom:
 		return f.Name == "custom_fields" && mutateCustomField(base, o)
 	}
 	return false

@@ -16,6 +16,12 @@ const (
 	kindGeneric               // <name>_type + <name>_id
 	kindGenericList           // [{object_type, object_id}]
 	kindFile                  // a file in NetBox's media, uploaded as multipart
+	kindChoice
+	kindJSON
+	kindCustom
+	kindSet
+	kindRearPorts
+	kindCustomDefault
 )
 
 type genField struct {
@@ -104,6 +110,7 @@ var refFixes = map[string]map[string]string{
 }
 
 var deferred = map[string][]string{
+	"extras/custom-fields":            {"default"},
 	"dcim/devices":                    {"primary_ip4", "primary_ip6", "oob_ip"},
 	"dcim/virtual-device-contexts":    {"primary_ip4", "primary_ip6"},
 	"virtualization/virtual-machines": {"primary_ip4", "primary_ip6"},

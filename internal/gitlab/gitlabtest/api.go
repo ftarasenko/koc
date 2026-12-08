@@ -114,6 +114,9 @@ func (s *Server) postProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) projectAPI(w http.ResponseWriter, r *http.Request, p *Project, seg []string) {
 	sub := strings.Join(seg, "/")
 	switch {
+	case sub == "" && r.Method == http.MethodDelete:
+		delete(s.projects, p.ID)
+		w.WriteHeader(http.StatusAccepted)
 	case sub == "" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, s.projectJSON(p))
 	case sub == "" && r.Method == http.MethodPut:
@@ -157,6 +160,15 @@ func (s *Server) projectAPI(w http.ResponseWriter, r *http.Request, p *Project, 
 		page(w, r, p.Members)
 	case sub == "members" && r.Method == http.MethodPost:
 		s.addMember(w, r, p)
+	case len(seg) == 2 && seg[0] == "members" && r.Method == http.MethodGet:
+		id, _ := strconv.Atoi(seg[1])
+		for _, member := range p.Members {
+			if member.ID == id {
+				writeJSON(w, http.StatusOK, member)
+				return
+			}
+		}
+		notFound(w, "Member")
 	case len(seg) == 2 && seg[0] == "members" && r.Method == http.MethodPut:
 		s.updateMember(w, r, p, seg[1])
 	case sub == "merge_requests" && r.Method == http.MethodGet:

@@ -511,6 +511,11 @@ denial has its own 403 body), and its `TestContract` re-runs against a real dev
 server with `VAULTTEST_ADDR` set. Extend that table, from a fresh probe, before
 koc relies on another part of the Vault API
 (`docs/verification/2026-09-27-vault-api-probe.md`).
+`internal/netbox/netboxtest` and `internal/gitlab/gitlabtest` carry the same kind of
+`TestContract`; `NETBOXTEST_URL`/`_TOKEN` or `GITLABTEST_URL`/`_TOKEN` (GitLab
+also needs `GITLABTEST_NAMESPACE` and `GITLABTEST_MEMBER`) run it against a lab
+instance. It creates and deletes uniquely named objects, so never point it at
+production; GitLab may keep a deleted project pending deletion for days.
 
 **Functional tests** (`test/functional`, build tag `functional`, so `go test
 ./...` never builds them) run the real `koc` binary as an operator does: a

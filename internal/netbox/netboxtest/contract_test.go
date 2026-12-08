@@ -1,0 +1,43 @@
+package netboxtest_test
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/ftarasenko/koc/internal/netbox/netboxtest"
+	"github.com/ftarasenko/koc/internal/testcontract"
+)
+
+func TestContract(t *testing.T) {
+	fake := netboxtest.New(t, "4.3.5")
+	c := testcontract.New(t, "NETBOXTEST", fake.URL, fake.Token, "Authorization", "Token ")
+	name := testcontract.Name()
+	data := map[string]any{"id": "literal", "url": "https://example.com/api/dcim/sites/42/", "value": "literal", "order": []any{"b", "a"}}
+	context := c.Create(t, "/api/extras/config-contexts/", map[string]any{"name": name, "data": data, "weight": 100, "is_active": false}, 204)
+	path := "/api/extras/config-contexts/" + testcontract.ID(context["id"]) + "/"
+	if !reflect.DeepEqual(context["data"], data) {
+		t.Fatal("free-form JSON changed")
+	}
+	got := c.Request(t, "GET", path, nil, 200)
+	if !reflect.DeepEqual(got["data"], data) {
+		t.Fatal("read changed free-form JSON")
+	}
+	region := c.Create(t, "/api/dcim/regions/", map[string]any{"name": name, "slug": name}, 204)
+	site := c.Create(t, "/api/dcim/sites/", map[string]any{"name": name, "slug": name, "status": "active", "region": region["id"]}, 204)
+	nested, ok := site["region"].(map[string]any)
+	if !ok || nested["id"] != region["id"] {
+		t.Fatal("relation did not return the referenced object")
+	}
+	sitePath := "/api/dcim/sites/" + testcontract.ID(site["id"]) + "/"
+	_ = c.Create(t, "/api/dcim/sites/", map[string]any{"name": name + "-child", "slug": name + "-child", "status": "active"}, 204)
+	page := c.Request(t, "GET", "/api/dcim/sites/?limit=1", nil, 200)
+	rows, ok := page["results"].([]any)
+	if !ok || len(rows) != 1 || page["next"] == nil {
+		t.Fatal("pagination contract changed")
+	}
+	c.Request(t, "GET", "/api/dcim/sites/2147483647/", nil, 404)
+	changed := c.Request(t, "PATCH", sitePath, map[string]any{"description": "updated"}, 200)
+	if changed["description"] != "updated" {
+		t.Fatal("patch was not persisted")
+	}
+}

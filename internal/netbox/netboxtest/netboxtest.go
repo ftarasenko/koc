@@ -114,6 +114,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.create(w, r, path)
 	case r.Method == http.MethodPatch && len(parts) == 3:
 		s.update(w, r, parts[0]+"/"+parts[1], parts[2])
+	case len(parts) == 3 && r.Method == http.MethodDelete:
+		s.mu.Lock()
+		ep := parts[0] + "/" + parts[1]
+		for i, o := range s.objects[ep] {
+			if fmt.Sprint(o["id"]) == parts[2] {
+				s.objects[ep] = append(s.objects[ep][:i], s.objects[ep][i+1:]...)
+				s.mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
+	case len(parts) == 3 && r.Method == http.MethodGet:
+		s.mu.Lock()
+		o := s.find(parts[0]+"/"+parts[1], parts[2])
+		s.mu.Unlock()
+		if o == nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
+			return
+		}
+		writeJSON(w, http.StatusOK, o)
 	case r.Method != http.MethodGet:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "Method not allowed."})
 	case path == "status":

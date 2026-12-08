@@ -308,26 +308,39 @@ func (m *migration) members(ctx context.Context) error {
 			}
 			continue
 		}
-		u, err := m.env.dst.UserByUsername(ctx, mem.Username)
-		switch {
-		case err != nil:
-			m.row("member", mem.Username, "not copied", err.Error())
-			continue
-		case u == nil:
-			m.row("member", mem.Username, "not copied", "no such user on the destination")
-			continue
-		case u.State != "active":
-			m.row("member", mem.Username, "not copied", "user is "+u.State+" on the destination")
-			continue
+		if err := m.addMember(ctx, mem); err != nil {
+			return err
 		}
-		if !m.opts.dryRun {
-			if err := m.env.dst.AddMember(ctx, m.dstID(), u.ID, mem.AccessLevel, mem.ExpiresAt); err != nil {
-				m.row("member", mem.Username, "not copied", err.Error())
-				continue
-			}
-		}
-		m.row("member", mem.Username, m.act("add"), fmt.Sprintf("access level %d", mem.AccessLevel))
 	}
+	return nil
+}
+
+// addMember adds a source member the destination project lacks.
+func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
+	u, err := m.env.dst.UserByUsername(ctx, mem.Username)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		m.row("member", mem.Username, "not copied", err.Error())
+		return nil
+	case u == nil:
+		m.row("member", mem.Username, "not copied", "no such user on the destination")
+		return nil
+	case u.State != "active":
+		m.row("member", mem.Username, "not copied", "user is "+u.State+" on the destination")
+		return nil
+	}
+	if !m.opts.dryRun {
+		if err := m.env.dst.AddMember(ctx, m.dstID(), u.ID, mem.AccessLevel, mem.ExpiresAt); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			m.row("member", mem.Username, "not copied", err.Error())
+			return nil
+		}
+	}
+	m.row("member", mem.Username, m.act("add"), fmt.Sprintf("access level %d", mem.AccessLevel))
 	return nil
 }
 

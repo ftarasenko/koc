@@ -1,6 +1,16 @@
 package gitlabcli
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/ftarasenko/koc/internal/gitlab"
+	"github.com/ftarasenko/koc/internal/gitlab/gitlabtest"
+)
 
 func TestMigrateRepairsSchedule(t *testing.T) {
 	src, _ := seedSource(t)
@@ -99,6 +109,47 @@ func TestMigrateUpdatesMember(t *testing.T) {
 			}
 			if writes(dst) != before {
 				t.Fatal("converged member was written again")
+			}
+		})
+	}
+}
+
+// Ctrl-C during a member lookup or add stops the run instead of being reported as a member left behind.
+func TestMembersStopOnCancel(t *testing.T) {
+	for _, stage := range []string{"lookup", "add"} {
+		t.Run(stage, func(t *testing.T) {
+			src := gitlabtest.New(t, "18.2.8")
+			src.AddNamespace("group")
+			p := src.AddProject("group", "project", nil)
+			p.Members = []gitlab.Member{{Username: "alice", State: "active", AccessLevel: 30}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/api/v4/users"):
+					if stage == "lookup" {
+						cancel()
+						return
+					}
+					_, _ = w.Write([]byte(`[{"id":9,"username":"alice","state":"active"}]`))
+				case r.Method == http.MethodPost:
+					cancel()
+				default:
+					_, _ = w.Write([]byte(`[]`))
+				}
+			}))
+			defer server.Close()
+			sc, err := gitlab.New(src.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dc, err := gitlab.New(gitlab.Config{URL: server.URL, Token: "synthetic"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := migration{env: migrateEnv{src: sc, dst: dc}, srcProj: &gitlab.Project{ID: p.ID}, dstProj: &gitlab.Project{ID: 1}}
+			if err := m.members(ctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancellation = %v", err)
 			}
 		})
 	}

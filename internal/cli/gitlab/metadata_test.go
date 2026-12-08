@@ -10,6 +10,7 @@ import (
 
 	"github.com/ftarasenko/koc/internal/gitlab"
 	"github.com/ftarasenko/koc/internal/gitlab/gitlabtest"
+	outcome "github.com/ftarasenko/koc/internal/migration"
 )
 
 func TestMigrateRepairsSchedule(t *testing.T) {
@@ -111,6 +112,33 @@ func TestMigrateUpdatesMember(t *testing.T) {
 				t.Fatal("converged member was written again")
 			}
 		})
+	}
+}
+
+// A member the destination lacks is required work; access-token bots and users
+// blocked on the source are not.
+func TestMigrateMissingMemberIsPartial(t *testing.T) {
+	src, sp := seedSource(t)
+	dst := seedDestination(t)
+	sp.Members = append(sp.Members,
+		gitlab.Member{Username: "project_7_bot_0a1b2c", State: "active", AccessLevel: 40},
+		gitlab.Member{Username: "former", State: "blocked", AccessLevel: 30})
+	if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+		t.Fatalf("bot and blocked members: %v", err)
+	}
+	if rows, err := migrate(t, src, dst, migrateOptions{verify: true}); err != nil || len(rows) != 0 {
+		t.Fatalf("verify: rows %v, err %v", rows, err)
+	}
+	sp.Members = append(sp.Members, gitlab.Member{Username: "missing", State: "active", AccessLevel: 30})
+	if rows, err := migrate(t, src, dst, migrateOptions{dryRun: true}); err != nil {
+		t.Fatalf("dry run: rows %v, err %v", rows, err)
+	}
+	if _, err := migrate(t, src, dst, migrateOptions{}); !errors.Is(err, outcome.ErrPartial) {
+		t.Fatalf("migrate: %v", err)
+	}
+	rows, err := migrate(t, src, dst, migrateOptions{verify: true})
+	if !errors.Is(err, outcome.ErrPartial) || len(rows) != 1 || rows[0].Name != "missing" {
+		t.Fatalf("verify: rows %v, err %v", rows, err)
 	}
 }
 

@@ -1120,6 +1120,19 @@ never overwrite an existing file without `--force`, and a transfer that fails
 partway removes the partial file rather than leaving a truncated dump that looks
 complete.
 
+### NetBox and GitLab migration (`koc netbox migrate`, `koc gitlab project migrate`)
+
+Both commands move an LCM installation's data into a newer instance and can be
+rerun: a second run adds or updates only what is missing or changed. `--dry-run`
+prints the plan and `--verify` lists what still differs, writing nothing.
+
+Exit status 3 means the run finished but left required work undone, so rerun
+after fixing the cause the rows name: a NetBox object without a usable natural
+key, or a GitLab member whose user is missing or inactive on the destination.
+`--verify` exits 3 when anything differs. Exclusions the command help lists,
+such as GitLab issues or members that are access-token bots, do not count, and a
+dry run exits 0 when it could plan. A failed write is still exit 1.
+
 ## Using koc as a library
 
 The OpenStack layer under the CLI is a public Go API in

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/netbox"
 	"github.com/ftarasenko/koc/internal/netbox/netboxtest"
 	"github.com/ftarasenko/koc/internal/output"
@@ -146,5 +148,17 @@ func TestMigrateApply(t *testing.T) {
 	}
 	if rows, err = run(t, src, dst, migrateOptions{verify: true}); err != nil || len(rows) != 0 {
 		t.Errorf("verify after the rerun: %v %v", rows, err)
+	}
+}
+
+func TestUnmatchedSourceIsPartial(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+	src.Add("dcim/sites", netbox.Object{"name": "no slug"})
+	rows, err := run(t, src, dst, migrateOptions{objects: true, dryRun: true})
+	if err != nil || len(rows) != 1 || rows[0]["Action"] != "no key" {
+		t.Fatalf("dry run: rows=%v err=%v", rows, err)
+	}
+	if _, err = run(t, src, dst, migrateOptions{objects: true}); !errors.Is(err, migration.ErrPartial) {
+		t.Fatalf("err=%v", err)
 	}
 }

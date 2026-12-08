@@ -68,6 +68,7 @@ func seedDestination(t *testing.T) *gitlabtest.Server {
 	ci := dst.AddProject("project_k", "ci", nil)
 	dst.Commit(ci, "ks2026.2", map[string]string{"keystack.yml": "x"}, "ci")
 	dst.AddUser("alice", "active")
+	dst.AddUser("bob", "active")
 	return dst
 }
 
@@ -205,7 +206,7 @@ func TestMigrate_NewProject(t *testing.T) {
 		t.Errorf("members %+v, want alice expiring as on the source", dp.Members)
 	}
 	wantAction(t, rows, "member", "alice", "added")
-	wantAction(t, rows, "member", "bob", "not copied")
+	wantAction(t, rows, "member", "bob", "added")
 	wantAction(t, rows, "webhook", "https://hooks.example.com/region-a", "not copied")
 	wantAction(t, rows, "merge requests", "2 open", "not copied")
 	wantAction(t, rows, "check", "project_k/ci@ks2026.1", "warning")

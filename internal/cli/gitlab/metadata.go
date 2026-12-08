@@ -3,6 +3,7 @@ package gitlabcli
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 
 	"github.com/ftarasenko/koc/internal/gitlab"
@@ -285,6 +286,9 @@ func (m *migration) deployKeys(ctx context.Context) error {
 	return nil
 }
 
+// botUser matches the users GitLab creates for project and group access tokens.
+var botUser = regexp.MustCompile(`^(project|group)_\d+_bot`)
+
 // members synchronizes direct memberships for users available on the destination.
 func (m *migration) members(ctx context.Context) error {
 	src, err := m.env.src.Members(ctx, m.srcProj.ID)
@@ -317,18 +321,26 @@ func (m *migration) members(ctx context.Context) error {
 
 // addMember adds a source member the destination project lacks.
 func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
+	switch {
+	case mem.State != "" && mem.State != "active":
+		m.row("member", mem.Username, "not copied", "user is "+mem.State+" on the source")
+		return nil
+	case botUser.MatchString(mem.Username):
+		m.row("member", mem.Username, "not copied", "bot of a source access token; access tokens are not moved")
+		return nil
+	}
 	u, err := m.env.dst.UserByUsername(ctx, mem.Username)
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return ctx.Err()
 	case err != nil:
-		m.row("member", mem.Username, "not copied", err.Error())
+		m.gap("member", mem.Username, err.Error())
 		return nil
 	case u == nil:
-		m.row("member", mem.Username, "not copied", "no such user on the destination")
+		m.gap("member", mem.Username, "no such user on the destination")
 		return nil
 	case u.State != "active":
-		m.row("member", mem.Username, "not copied", "user is "+u.State+" on the destination")
+		m.gap("member", mem.Username, "user is "+u.State+" on the destination")
 		return nil
 	}
 	if !m.opts.dryRun {
@@ -336,7 +348,7 @@ func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			m.row("member", mem.Username, "not copied", err.Error())
+			m.gap("member", mem.Username, err.Error())
 			return nil
 		}
 	}

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/ftarasenko/koc/internal/auth"
 	"github.com/ftarasenko/koc/internal/gitlab"
+	outcome "github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/output"
 )
 
@@ -33,8 +33,12 @@ in --overwrite-branch. A tag that differs always stops it.
 
 Not carried over: merge requests, issues and their history (GitLab's file
 export cannot be imported more than two minor versions later), CI job logs and
-artifacts, webhooks (their URLs point at the source's surroundings), and the
-values of hidden variables, which GitLab never returns. Each is reported.
+artifacts, webhooks (their URLs point at the source's surroundings), the
+values of hidden variables, which GitLab never returns, and members that are
+access-token bots or blocked on the source. Each is reported.
+
+A member whose user is missing or inactive on the destination is left out too,
+but that is required work: the run exits 3 so it is not mistaken for complete.
 
 --verify checks a finished move: it writes nothing, lists only what the run
 would still change (and conflicts), and exits non-zero if there is any. What is
@@ -119,10 +123,21 @@ type migration struct {
 	// protection rules can only be the ones GitLab adds on a first push.
 	fresh  bool
 	mirror string
+	// gaps are the rows of required work left undone, by index.
+	gaps map[int]bool
 }
 
 func (m *migration) row(object, name, action, detail string) {
 	m.rows = append(m.rows, []any{object, name, action, detail})
+}
+
+// gap reports required work that was not done, which makes the run partial.
+func (m *migration) gap(object, name, detail string) {
+	if m.gaps == nil {
+		m.gaps = map[int]bool{}
+	}
+	m.gaps[len(m.rows)] = true
+	m.row(object, name, "not copied", detail)
 }
 
 // act names an action in the tense of the run: "would create" or "created".
@@ -160,14 +175,19 @@ func runProjectMigrate(ctx context.Context, env migrateEnv, o *output.Options, o
 		_ = os.RemoveAll(filepath.Dir(m.mirror))
 	}
 	if opts.verify {
-		m.rows = slices.DeleteFunc(m.rows, func(r []any) bool {
-			a := fmt.Sprint(r[2])
-			return !strings.HasPrefix(a, "would ") && a != "conflict"
-		})
+		var diff [][]any
+		for i, r := range m.rows {
+			if a := fmt.Sprint(r[2]); strings.HasPrefix(a, "would ") || a == "conflict" || m.gaps[i] {
+				diff = append(diff, r)
+			}
+		}
+		m.rows = diff
 		fmt.Fprintf(os.Stderr, "%d difference(s) from the source\n", len(m.rows))
 		if err == nil && len(m.rows) > 0 {
-			err = fmt.Errorf("%d object(s) differ from the source", len(m.rows))
+			err = &outcome.PartialError{Count: len(m.rows)}
 		}
+	} else if err == nil && !opts.dryRun && len(m.gaps) > 0 {
+		err = &outcome.PartialError{Count: len(m.gaps)}
 	}
 	if len(m.rows) > 0 {
 		if werr := o.WriteList(w, output.Table{Columns: migrateColumns, Rows: m.rows}); werr != nil && err == nil {

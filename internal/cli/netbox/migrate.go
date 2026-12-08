@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ftarasenko/koc/internal/auth"
+	"github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/netbox"
 	"github.com/ftarasenko/koc/internal/output"
 )
@@ -156,6 +157,12 @@ func runMigrate(ctx context.Context, src, dst *netbox.Client, o *output.Options,
 			return err
 		}
 	}
+	return render(plan, o, opts, w)
+}
+
+// render prints the plan or result and turns what is left undone into the exit status.
+func render(plan *netbox.Plan, o *output.Options, opts migrateOptions, w io.Writer) error {
+	var err error
 	if opts.verify {
 		return verified(plan, o, w)
 	}
@@ -166,6 +173,9 @@ func runMigrate(ctx context.Context, src, dst *netbox.Client, o *output.Options,
 	}
 	if err == nil && plan.Failed() > 0 {
 		err = fmt.Errorf("%d object(s) could not be written; run the command again to retry", plan.Failed())
+	}
+	if err == nil && !opts.dryRun && plan.Unmatched() > 0 {
+		err = &migration.PartialError{Count: plan.Unmatched()}
 	}
 	return err
 }
@@ -179,7 +189,7 @@ func verified(plan *netbox.Plan, o *output.Options, w io.Writer) error {
 	if err := o.WriteList(w, output.Table{Columns: objectColumns, Rows: rows}); err != nil {
 		return err
 	}
-	return fmt.Errorf("%d object(s) differ from the source", len(rows))
+	return &migration.PartialError{Count: len(rows)}
 }
 
 func majorMinor(v string) string {

@@ -56,3 +56,13 @@ func TestNetBoxMigrate(t *testing.T) {
 		t.Errorf("older destination: stderr %q", msg)
 	}
 }
+
+func TestNetBoxPartialExit(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+	src.Add("dcim/sites", netbox.Object{"name": "unmatched"})
+	r := netboxRunner(src, dst)
+	res := r.run(t, "netbox", "migrate", "--objects", "-f", "json")
+	if res.code != 3 {
+		t.Fatalf("exit=%d stderr=%s", res.code, res.stderr)
+	}
+}

@@ -10,7 +10,8 @@
 #   scripts/devstack/up.sh --series <zed|caracal|epoxy|latest|YYYY.N> \
 #       [--features core,net,dns,ironic,keymanager,lb[,-swift][,-bgpvpn][,-taas][,-vpnaas]] \
 #       [--refs-file FILE] [--git-base URL] [--pip-index URL] \
-#       [--public-range CIDR] [--volume-size SIZE] [--host-ip IP] \
+#       [--public-range CIDR] [--public-interface IF|MAC] [--public-gateway IP] \
+#       [--floating-pool START,END] [--volume-size SIZE] [--host-ip IP] \
 #       [--dest DIR] [--log-dir DIR] [--devstack-dir DIR] [--dry-run]
 #
 # Features (keystone + neutron are always on):
@@ -50,6 +51,20 @@
 #                                         overrides, see below
 #   --pip-index URL       PIP_INDEX       python package index for the whole run
 #   --public-range CIDR   PUBLIC_RANGE    devstack's FLOATING_RANGE
+#   --public-interface IF|MAC
+#                         PUBLIC_INTERFACE  a NIC (name, or its MAC, resolved on
+#                                         this host) devstack puts into br-ex.
+#                                         It makes the public network a flat
+#                                         provider network on the "public"
+#                                         physical network, mapped to br-ex for
+#                                         OVN and OVS alike. Needs --public-range.
+#   --public-gateway IP   PUBLIC_GATEWAY  the public subnet's gateway: an address
+#                                         that something else (the tenant
+#                                         router) owns; br-ex never gets it,
+#                                         see "Public gateway" below.
+#   --floating-pool START,END
+#                         FLOATING_POOL   the floating IP allocation pool
+#                                         (Q_FLOATING_ALLOCATION_POOL)
 #   --volume-size SIZE    VOLUME_SIZE     cinder's backing file (default 10G)
 #   --host-ip IP          HOST_IP         devstack's HOST_IP
 #                         LIBS_FROM_GIT   libraries installed from git, passed
@@ -61,6 +76,11 @@
 #                         DEVSTACK_SWIFT_HASH
 #                                         devstack's throwaway defaults when
 #                                         unset; letters, digits and ._+- only
+#
+# Public gateway. By default devstack adds the subnet gateway to br-ex
+# ("ip addr add <gw>/<len> dev br-ex"), which clashes with a router that
+# already owns it (ARP flapping). With --public-interface up.sh sets
+# Q_ASSIGN_GATEWAY_TO_PUBLIC_BRIDGE=False, so br-ex carries no address.
 #
 # Refs file: one project per line, either form, "#" starts a comment line:
 #   nova=https://git.example.org/forks/nova@my-branch
@@ -111,6 +131,10 @@ GHA=${GITHUB_ACTIONS:-false}
 REFS_FILE=${REFS_FILE:-}
 PIP_INDEX=${PIP_INDEX:-}
 PUBLIC_RANGE=${PUBLIC_RANGE:-}
+PUBLIC_INTERFACE=${PUBLIC_INTERFACE:-}
+PUBLIC_GATEWAY=${PUBLIC_GATEWAY:-}
+FLOATING_POOL=${FLOATING_POOL:-}
+SYSFS_NET=${SYSFS_NET:-/sys/class/net}
 VOLUME_SIZE=${VOLUME_SIZE:-}
 HOST_IP=${HOST_IP:-}
 LIBS_FROM_GIT=${LIBS_FROM_GIT:-}
@@ -185,6 +209,18 @@ while [[ $# -gt 0 ]]; do
             PUBLIC_RANGE=$2
             shift 2
             ;;
+        --public-interface)
+            PUBLIC_INTERFACE=$2
+            shift 2
+            ;;
+        --public-gateway)
+            PUBLIC_GATEWAY=$2
+            shift 2
+            ;;
+        --floating-pool)
+            FLOATING_POOL=$2
+            shift 2
+            ;;
         --volume-size)
             VOLUME_SIZE=$2
             shift 2
@@ -214,6 +250,14 @@ $DRY_RUN || [[ $EUID -ne 0 ]] || die "devstack refuses to run as root; run as a 
 need "--git-base / GIT_BASE" "$GIT_BASE" "$RE_URL"
 if [[ -n $PIP_INDEX ]]; then need "--pip-index / PIP_INDEX" "$PIP_INDEX" '^https?://[A-Za-z0-9._~:@%+/-]+$'; fi
 if [[ -n $PUBLIC_RANGE ]]; then need "--public-range / PUBLIC_RANGE" "$PUBLIC_RANGE" '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$'; fi
+RE_IP='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+RE_MAC='^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'
+if [[ -n $PUBLIC_INTERFACE ]]; then
+    [[ $PUBLIC_INTERFACE =~ $RE_MAC || $PUBLIC_INTERFACE =~ ^[A-Za-z][A-Za-z0-9_.-]{0,14}$ ]] || die "invalid --public-interface / PUBLIC_INTERFACE"
+    [[ -n $PUBLIC_RANGE ]] || die "--public-interface needs --public-range"
+fi
+if [[ -n $PUBLIC_GATEWAY ]]; then need "--public-gateway / PUBLIC_GATEWAY" "$PUBLIC_GATEWAY" "$RE_IP"; fi
+if [[ -n $FLOATING_POOL ]]; then need "--floating-pool / FLOATING_POOL" "$FLOATING_POOL" '^[0-9]{1,3}(\.[0-9]{1,3}){3},[0-9]{1,3}(\.[0-9]{1,3}){3}$'; fi
 if [[ -n $VOLUME_SIZE ]]; then need "--volume-size / VOLUME_SIZE" "$VOLUME_SIZE" '^[1-9][0-9]*[KMGT]?$'; fi
 if [[ -n $HOST_IP ]]; then need "--host-ip / HOST_IP" "$HOST_IP" '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; fi
 if [[ -n $LIBS_FROM_GIT ]]; then need "LIBS_FROM_GIT" "$LIBS_FROM_GIT" '^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$'; fi
@@ -510,6 +554,23 @@ if [[ ${#LIB_OVERRIDES[@]} -gt 0 ]]; then
     done
 fi
 
+# --- public interface ------------------------------------------------------
+# --public-interface is a name or a MAC; devstack wants the name.
+PUBLIC_IF_RESOLVED=$PUBLIC_INTERFACE
+if [[ $PUBLIC_INTERFACE =~ $RE_MAC ]]; then
+    PUBLIC_IF_RESOLVED=
+    for addr in "$SYSFS_NET"/*/address; do
+        [[ -f $addr ]] || continue
+        if [[ $(tr 'A-F' 'a-f' <"$addr") == "$(tr 'A-F' 'a-f' <<<"$PUBLIC_INTERFACE")" ]]; then
+            PUBLIC_IF_RESOLVED=$(basename "$(dirname "$addr")")
+            break
+        fi
+    done
+    if [[ -z $PUBLIC_IF_RESOLVED ]]; then
+        if $DRY_RUN; then PUBLIC_IF_RESOLVED=ethX; else die "no interface has the --public-interface MAC"; fi
+    fi
+fi
+
 # --- local.conf ------------------------------------------------------------
 
 write_local_conf() {
@@ -545,6 +606,24 @@ EOF
     # Opt-in inputs; nothing is written for one that is not set.
     if [[ -n $HOST_IP ]]; then echo "HOST_IP=$HOST_IP"; fi
     if [[ -n $PUBLIC_RANGE ]]; then echo "FLOATING_RANGE=$PUBLIC_RANGE"; fi
+    if [[ -n $PUBLIC_GATEWAY ]]; then echo "PUBLIC_NETWORK_GATEWAY=$PUBLIC_GATEWAY"; fi
+    if [[ -n $FLOATING_POOL ]]; then echo "Q_FLOATING_ALLOCATION_POOL=start=${FLOATING_POOL%,*},end=${FLOATING_POOL#*,}"; fi
+    if [[ -n $PUBLIC_INTERFACE ]]; then
+        cat <<EOF
+
+# A second NIC for the public network (--public-interface): devstack adds it to
+# br-ex, the public network is a flat provider network on "public", and the
+# bridge mapping is spelled for both backends.
+PUBLIC_INTERFACE=$PUBLIC_IF_RESOLVED
+Q_USE_PROVIDERNET_FOR_PUBLIC=True
+Q_USE_PUBLIC_VETH=False
+PUBLIC_PHYSICAL_NETWORK=public
+PUBLIC_BRIDGE=br-ex
+Q_ASSIGN_GATEWAY_TO_PUBLIC_BRIDGE=False
+OVS_BRIDGE_MAPPINGS=public:br-ex
+OVN_BRIDGE_MAPPINGS=public:br-ex
+EOF
+    fi
     if [[ -n $LIBVIRT_TYPE ]]; then
         echo "LIBVIRT_TYPE=$LIBVIRT_TYPE"
     elif [[ ! -e $KVM_DEVICE ]]; then

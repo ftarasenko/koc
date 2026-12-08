@@ -250,6 +250,28 @@ func TestParameters(t *testing.T) {
 	}))
 	contains(t, "local.conf", r.conf, "FLOATING_RANGE=172.24.9.0/24", "VOLUME_BACKING_FILE_SIZE=5G", "HOST_IP=192.0.2.11", "PYPI_ALTERNATIVE_URL=http://mirror.example.invalid/simple")
 
+	// A second NIC for the public network: by name, and by MAC through sysfs.
+	r = must(t, f.dryRun(t, scriptPath(t), opts{
+		args: []string{"--series", "2025.1", "--features", "core", "--public-range", "172.24.8.0/27", "--public-interface", "ens4", "--public-gateway", "172.24.8.1", "--floating-pool", "172.24.8.10,172.24.8.30"},
+	}))
+	contains(t, "public interface", r.conf, "PUBLIC_INTERFACE=ens4", "FLOATING_RANGE=172.24.8.0/27", "PUBLIC_NETWORK_GATEWAY=172.24.8.1",
+		"Q_FLOATING_ALLOCATION_POOL=start=172.24.8.10,end=172.24.8.30", "Q_USE_PROVIDERNET_FOR_PUBLIC=True", "Q_USE_PUBLIC_VETH=False", "Q_ASSIGN_GATEWAY_TO_PUBLIC_BRIDGE=False",
+		"PUBLIC_PHYSICAL_NETWORK=public", "OVS_BRIDGE_MAPPINGS=public:br-ex", "OVN_BRIDGE_MAPPINGS=public:br-ex")
+	lacks(t, "no public interface", must(t, f.dryRun(t, scriptPath(t), opts{args: []string{"--series", "2025.1"}})).conf, "PUBLIC_INTERFACE", "Q_FLOATING_ALLOCATION_POOL")
+
+	sys := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sys, "ens7"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sys, "ens7", "address"), []byte("fa:16:3e:aa:bb:cc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r = must(t, f.dryRun(t, scriptPath(t), opts{
+		args: []string{"--series", "2025.1", "--public-range", "172.24.8.0/27", "--public-interface", "FA:16:3E:AA:BB:CC"},
+		env:  []string{"SYSFS_NET=" + sys},
+	}))
+	contains(t, "mac", r.conf, "PUBLIC_INTERFACE=ens7")
+
 	// LIBVIRT_TYPE: devstack's own kvm default when there is a KVM device,
 	// qemu when there is none, and the environment wins over both.
 	r = must(t, f.dryRun(t, scriptPath(t), opts{args: []string{"--series", "2025.1"}, env: []string{"KVM_DEVICE=/nonexistent/kvm"}}))
@@ -303,29 +325,33 @@ func TestRejectedInput(t *testing.T) {
 		o    opts
 		want string
 	}{
-		"unknown feature":      {opts{args: []string{"--series", "2025.1", "--features", "core,gpu"}}, "unknown feature"},
-		"unknown exclusion":    {opts{args: []string{"--series", "2025.1", "--features", "core,-nova"}}, "unknown exclusion"},
-		"flag without value":   {opts{args: []string{"--series", "2025.1", "--host-ip"}}, "needs a value"},
-		"bad host ip":          {opts{args: []string{"--series", "2025.1", "--host-ip", "10.0.0.1;rm"}}, "invalid --host-ip"},
-		"bad range":            {opts{args: []string{"--series", "2025.1", "--public-range", "10.0.0.0"}}, "invalid --public-range"},
-		"bad volume size":      {opts{args: []string{"--series", "2025.1", "--volume-size", "10 G"}}, "invalid --volume-size"},
-		"bad pip index":        {opts{args: []string{"--series", "2025.1", "--pip-index", "ftp://x/y"}}, "invalid --pip-index"},
-		"bad git base":         {opts{args: []string{"--series", "2025.1", "--git-base", "https://h/$(id)"}}, "invalid --git-base"},
-		"bad libs":             {opts{args: []string{"--series", "2025.1"}, env: []string{"LIBS_FROM_GIT=a;b"}}, "invalid LIBS_FROM_GIT"},
-		"bad libvirt type":     {opts{args: []string{"--series", "2025.1"}, env: []string{"LIBVIRT_TYPE=xen"}}, "invalid LIBVIRT_TYPE"},
-		"password with shell":  {opts{args: []string{"--series", "2025.1"}, env: []string{"DEVSTACK_ADMIN_PASSWORD=a$(id)"}}, "invalid DEVSTACK_ADMIN_PASSWORD"},
-		"missing refs file":    {opts{args: []string{"--series", "2025.1", "--refs-file", "none.txt"}}, "not a readable file"},
-		"no separator":         {ref("nova " + nova + "@x\n"), "refs file line 1"},
-		"no ref":               {ref("nova=" + nova + "\n"), "expected url@ref"},
-		"duplicate":            {ref("nova=" + nova + "@my-branch\nnova=" + nova + "@v1.0\n"), "line 2: nova is listed twice"},
-		"url with a space":     {ref("nova=" + nova + " x@my-branch\n"), "line 1"},
-		"url with backtick":    {ref("nova=" + f.base + "/`id`@my-branch\n"), "invalid repository URL"},
-		"ref with a dollar":    {ref("nova=" + nova + "@$HOME\n"), "invalid ref"},
-		"missing ref upstream": {ref("nova=" + nova + "@no-such\n"), "ref no-such not found"},
-		"short sha":            {ref("nova=" + nova + "@" + sha[:12] + "\n"), "40-digit"},
-		"absent sha":           {ref("nova=" + nova + "@" + strings.Repeat("0", 40) + "\n"), "cannot be fetched"},
-		"unreadable repo":      {ref("nova=" + f.base + "/none@main\n"), "cannot read the repository"},
-		"unknown library":      {opts{args: []string{"--series", "2025.1", "--refs-file", "r.txt"}, env: []string{"LIBS_FROM_GIT=oslo.nothing"}, files: map[string]string{"r.txt": "oslo.nothing=" + nova + "@my-branch\n"}}, "not one devstack's stackrc"},
+		"unknown feature":         {opts{args: []string{"--series", "2025.1", "--features", "core,gpu"}}, "unknown feature"},
+		"unknown exclusion":       {opts{args: []string{"--series", "2025.1", "--features", "core,-nova"}}, "unknown exclusion"},
+		"flag without value":      {opts{args: []string{"--series", "2025.1", "--host-ip"}}, "needs a value"},
+		"bad host ip":             {opts{args: []string{"--series", "2025.1", "--host-ip", "10.0.0.1;rm"}}, "invalid --host-ip"},
+		"bad range":               {opts{args: []string{"--series", "2025.1", "--public-range", "10.0.0.0"}}, "invalid --public-range"},
+		"interface without range": {opts{args: []string{"--series", "2025.1", "--public-interface", "ens4"}}, "needs --public-range"},
+		"bad interface":           {opts{args: []string{"--series", "2025.1", "--public-range", "10.0.0.0/27", "--public-interface", "e;x"}}, "invalid --public-interface"},
+		"bad gateway":             {opts{args: []string{"--series", "2025.1", "--public-gateway", "10.0.0"}}, "invalid --public-gateway"},
+		"bad pool":                {opts{args: []string{"--series", "2025.1", "--floating-pool", "10.0.0.5"}}, "invalid --floating-pool"},
+		"bad volume size":         {opts{args: []string{"--series", "2025.1", "--volume-size", "10 G"}}, "invalid --volume-size"},
+		"bad pip index":           {opts{args: []string{"--series", "2025.1", "--pip-index", "ftp://x/y"}}, "invalid --pip-index"},
+		"bad git base":            {opts{args: []string{"--series", "2025.1", "--git-base", "https://h/$(id)"}}, "invalid --git-base"},
+		"bad libs":                {opts{args: []string{"--series", "2025.1"}, env: []string{"LIBS_FROM_GIT=a;b"}}, "invalid LIBS_FROM_GIT"},
+		"bad libvirt type":        {opts{args: []string{"--series", "2025.1"}, env: []string{"LIBVIRT_TYPE=xen"}}, "invalid LIBVIRT_TYPE"},
+		"password with shell":     {opts{args: []string{"--series", "2025.1"}, env: []string{"DEVSTACK_ADMIN_PASSWORD=a$(id)"}}, "invalid DEVSTACK_ADMIN_PASSWORD"},
+		"missing refs file":       {opts{args: []string{"--series", "2025.1", "--refs-file", "none.txt"}}, "not a readable file"},
+		"no separator":            {ref("nova " + nova + "@x\n"), "refs file line 1"},
+		"no ref":                  {ref("nova=" + nova + "\n"), "expected url@ref"},
+		"duplicate":               {ref("nova=" + nova + "@my-branch\nnova=" + nova + "@v1.0\n"), "line 2: nova is listed twice"},
+		"url with a space":        {ref("nova=" + nova + " x@my-branch\n"), "line 1"},
+		"url with backtick":       {ref("nova=" + f.base + "/`id`@my-branch\n"), "invalid repository URL"},
+		"ref with a dollar":       {ref("nova=" + nova + "@$HOME\n"), "invalid ref"},
+		"missing ref upstream":    {ref("nova=" + nova + "@no-such\n"), "ref no-such not found"},
+		"short sha":               {ref("nova=" + nova + "@" + sha[:12] + "\n"), "40-digit"},
+		"absent sha":              {ref("nova=" + nova + "@" + strings.Repeat("0", 40) + "\n"), "cannot be fetched"},
+		"unreadable repo":         {ref("nova=" + f.base + "/none@main\n"), "cannot read the repository"},
+		"unknown library":         {opts{args: []string{"--series", "2025.1", "--refs-file", "r.txt"}, env: []string{"LIBS_FROM_GIT=oslo.nothing"}, files: map[string]string{"r.txt": "oslo.nothing=" + nova + "@my-branch\n"}}, "not one devstack's stackrc"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

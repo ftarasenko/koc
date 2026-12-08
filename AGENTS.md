@@ -713,7 +713,8 @@ being quietly weakened by a check that happens to need a proxy.
   with a `koc …` FAIL line, or a red "Functional tests" step, is koc.
 - **The launcher contract** (`scripts/devstack/up.sh` header is the source). Inputs
   are flags with env twins (`--git-base`, `--refs-file`, `--pip-index`,
-  `--public-range`, `--volume-size`, `--host-ip`) plus env only (`LIBS_FROM_GIT`,
+  `--public-range`, `--public-interface` (name or MAC: a second NIC for br-ex, with
+  `--public-gateway` = the tenant router's address and `--floating-pool`), `--volume-size`, `--host-ip`) plus env only (`LIBS_FROM_GIT`,
   `LIBVIRT_TYPE`, `DEVSTACK_*_PASSWORD`, `DEVSTACK_SWIFT_HASH`); with none of them
   the config is the one it always wrote. Features are `core,net,dns,ironic,keymanager,lb`
   plus exclusions `-swift`, `-bgpvpn`, `-taas`, `-vpnaas`, recorded as `KOC_FT_EXCLUDE` in

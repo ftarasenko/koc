@@ -25,6 +25,10 @@
 //	unknown X-Vault-Namespace                   404 {"errors":["namespace not found"]}
 //	unknown mount                               404 {"errors":["no handler for route \"<path>\". route entry not found."]}
 //	KV v1 mount read through the v2 data/ API   404 {"errors":[]}
+//	PKI <mount>/cert/ca, with or without token  200 data.certificate (PEM)
+//
+// The PKI row comes from a later probe of HashiCorp Vault 2.0.0; the PKI
+// engine is otherwise not modelled.
 //
 // It is a fake, not a Vault: no leases, no token TTLs, no check-and-set, and a
 // policy is a set of capabilities over the whole server rather than per path.
@@ -78,7 +82,8 @@ type Server struct {
 
 	mu         sync.Mutex
 	namespaces map[string]bool
-	mounts     map[string]int // mount name → KV version (1 or 2)
+	mounts     map[string]int    // mount name → KV version (1 or 2)
+	pki        map[string]string // PKI mount name → its CA certificate (PEM)
 	secrets    map[string]*secret
 	roles      map[string]appRole // role_id → role
 	tokens     map[string]token
@@ -122,6 +127,11 @@ func WithKVv1Mount(name string) Option {
 	return func(s *Server) { s.mounts[strings.Trim(name, "/")] = 1 }
 }
 
+// WithPKIMount adds a PKI secrets engine mount whose CA certificate is caPEM.
+func WithPKIMount(name, caPEM string) Option {
+	return func(s *Server) { s.pki[strings.Trim(name, "/")] = caPEM }
+}
+
 // WithNamespace adds a namespace next to the root one. Every mount exists in
 // every namespace, each with its own secrets and tokens.
 func WithNamespace(ns string) Option {
@@ -141,6 +151,7 @@ func New(t testing.TB, opts ...Option) *Server {
 		approlePath: "approle",
 		namespaces:  map[string]bool{"": true},
 		mounts:      map[string]int{"secret_v2": 2},
+		pki:         map[string]string{},
 		secrets:     map[string]*secret{},
 		roles:       map[string]appRole{},
 		tokens:      map[string]token{},
@@ -259,6 +270,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if rest == "auth/"+s.approlePath+"/login" && r.Method == http.MethodPost {
 		s.login(w, r, ns)
+		return
+	}
+	if mount, ok := strings.CutSuffix(rest, "/cert/ca"); ok && r.Method == http.MethodGet && s.pki[mount] != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{
+			"certificate": s.pki[mount], "revocation_time": 0, "revocation_time_rfc3339": "",
+		}})
 		return
 	}
 

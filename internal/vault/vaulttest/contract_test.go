@@ -83,6 +83,10 @@ func TestContract(t *testing.T) {
 			wantStatus: 404, wantBody: `{"errors":["no handler for route \"nosuch/data/x\". route entry not found."]}`},
 		{name: "kv v1 mount through the v2 data API", method: "GET", path: "/v1/kv1/data/x", token: "root",
 			wantStatus: 404, wantBody: `{"errors":[]}`},
+		{name: "pki CA certificate needs no token", method: "GET", path: "/v1/pki/cert/ca",
+			wantStatus: 200, wantBody: `"certificate":"-----BEGIN CERTIFICATE-----`},
+		{name: "unknown mount without a token", method: "GET", path: "/v1/nosuch/cert/ca",
+			wantStatus: 403, wantBody: `{"errors":["permission denied"]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, err := http.NewRequestWithContext(t.Context(), tc.method, addr+tc.path, strings.NewReader(tc.body))
@@ -137,7 +141,8 @@ func contractTarget(t *testing.T) string {
 		seedReal(t, strings.TrimRight(addr, "/"))
 		return strings.TrimRight(addr, "/")
 	}
-	s := vaulttest.New(t, vaulttest.WithKVv1Mount("kv1"), vaulttest.WithNamespace("team"))
+	s := vaulttest.New(t, vaulttest.WithKVv1Mount("kv1"), vaulttest.WithNamespace("team"),
+		vaulttest.WithPKIMount("pki", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
 	s.Put("", "secret_v2", "a/b", map[string]any{"k": "v1"})
 	s.Put("", "secret_v2", "a/b", map[string]any{"k": "v2"})
 	s.Put("", "secret_v2", "gone", map[string]any{"k": "x"})
@@ -176,6 +181,8 @@ func seedReal(t *testing.T, addr string) {
 		call(ns, "POST", "/v1/sys/mounts/secret_v2", `{"type":"kv","options":{"version":"2"}}`, false)
 	}
 	call("", "POST", "/v1/sys/mounts/kv1", `{"type":"kv","options":{"version":"1"}}`, false)
+	call("", "POST", "/v1/sys/mounts/pki", `{"type":"pki"}`, false)
+	call("", "POST", "/v1/pki/root/generate/internal", `{"common_name":"example.com"}`, false)
 	call("", "POST", "/v1/secret_v2/data/a/b", `{"data":{"k":"v1"}}`, true)
 	call("", "POST", "/v1/secret_v2/data/a/b", `{"data":{"k":"v2"}}`, true)
 	call("", "POST", "/v1/secret_v2/data/gone", `{"data":{"k":"x"}}`, true)

@@ -3,14 +3,19 @@
 package functional
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ftarasenko/koc/internal/vault/vaulttest"
 )
@@ -319,4 +324,60 @@ func ids(rows []map[string]any) string {
 	}
 	sort.Strings(out)
 	return strings.Join(out, ",")
+}
+
+// selfSignedCA returns a CA certificate in PEM; one stands for the new LCM's
+// PKI and one for the CA of the LCM the region came from.
+func selfSignedCA(t *testing.T, cn string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestVaultRegion_Adopt(t *testing.T) {
+	lcm := selfSignedCA(t, "new LCM")
+	s := vaulttest.New(t, vaulttest.WithPKIMount("installer", lcm))
+	s.Put("", "secret_v2", "lcm/secrets/accounts", map[string]any{
+		"nexus_admin_password": "n", "gitlab_ks_admin_password": "g", "gitlab_scheduler_bot_password": "b",
+	})
+	s.Put("", "secret_v2", "lcm/reg/passwords_yml", map[string]any{
+		"adminui_nexus_password": "old", "docker_registry_password": "old", "nova_keystone_password": "keep",
+	})
+	s.Put("", "secret_v2", "lcm/reg/ssl_certificates", map[string]any{
+		"haproxy_pem": selfSignedCA(t, "old LCM"), "haproxy_internal_pem": lcm, "libvirt_cakey": "keep",
+	})
+	r := vaultRunner(s, "VAULT_TOKEN="+s.RootToken, "VAULT_KV_PREFIX=lcm")
+
+	var plan []map[string]any
+	r.json(t, &plan, "vault", "region", "adopt", "--dry-run", "reg")
+	if len(plan) != 3 {
+		t.Errorf("--dry-run planned %d change(s), want the two Nexus passwords and haproxy_pem: %v", len(plan), plan)
+	}
+	if msg := r.fails(t, "vault", "region", "adopt", "--verify", "reg"); !strings.Contains(msg, "3 change(s) still to make") {
+		t.Errorf("verify before adopt: stderr %q", msg)
+	}
+
+	r.ok(t, "vault", "region", "adopt", "reg")
+	var pw, certs map[string]any
+	r.json(t, &pw, "vault", "kv", "get", "reg/passwords_yml")
+	r.json(t, &certs, "vault", "kv", "get", "reg/ssl_certificates")
+	if pw["adminui_nexus_password"] != "n" || pw["docker_registry_password"] != "n" || pw["nova_keystone_password"] != "keep" {
+		t.Errorf("passwords_yml after adopt = %v", pw)
+	}
+	if _, ok := certs["haproxy_pem"]; ok || certs["haproxy_internal_pem"] == nil || certs["libvirt_cakey"] != "keep" {
+		t.Errorf("ssl_certificates after adopt: haproxy_pem present %v, other keys kept %v", ok, certs["libvirt_cakey"] == "keep")
+	}
+	r.ok(t, "vault", "region", "adopt", "--verify", "reg")
 }

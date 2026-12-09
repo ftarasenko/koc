@@ -216,6 +216,23 @@ func (c *Client) WriteKVData(ctx context.Context, mount, path string, data map[s
 	return c.do(ctx, http.MethodPost, kvPath(mount, "data", path), body, nil)
 }
 
+// PKICACert returns the PEM certificate of the CA a PKI secrets engine mount
+// issues from. Vault serves it without a token.
+func (c *Client) PKICACert(ctx context.Context, mount string) (string, error) {
+	var resp struct {
+		Data struct {
+			Certificate string `json:"certificate"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, kvPath(mount, "cert", "ca"), nil, &resp); err != nil {
+		return "", err
+	}
+	if resp.Data.Certificate == "" {
+		return "", fmt.Errorf("vault: PKI mount %q returned no CA certificate", mount)
+	}
+	return resp.Data.Certificate, nil
+}
+
 // ListKV lists the immediate children of a KV v2 path. Folder entries keep their
 // trailing "/" (Vault's own convention), which is how a caller tells a subtree
 // from a leaf secret. A missing or empty path yields ErrNotFound.

@@ -45,6 +45,7 @@ func NewCommand(a *auth.Options, o *output.Options) *cobra.Command {
 		Long:  vaultLong,
 	}
 	cmd.AddCommand(newKVCommand(a, o))
+	cmd.AddCommand(newRegionCommand(a, o))
 	return cmd
 }
 

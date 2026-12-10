@@ -3,7 +3,7 @@
 How much of the upstream OpenStack CLI surface `koc` implements, measured against
 primary sources rather than documentation.
 
-**Snapshot:** 2026-12-08 · `koc` @ this commit (base `30fc990`) · 761 leaf
+**Snapshot:** 2026-12-10 · `koc` @ this commit (base `cfbea70`) · 761 leaf
 commands (visible tree; 2 more are hidden duplicates).
 
 **Keep this file current** — see "Updating this document" below. Any commit that

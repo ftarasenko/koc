@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -125,7 +126,7 @@ func TestRegionAdopt_DryRunWritesNothing(t *testing.T) {
 		}
 	}
 	for _, r := range s.Requests() {
-		if r.Method != "GET" {
+		if r.Method != http.MethodGet {
 			t.Errorf("--dry-run sent %s %s", r.Method, r.Path)
 		}
 	}

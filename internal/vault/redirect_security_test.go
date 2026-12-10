@@ -11,7 +11,7 @@ func TestCrossOriginRedirectDoesNotReplayBody(t *testing.T) {
 	for _, status := range []int{307, 308} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			received := false
-			dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received = true }))
+			dst := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { received = true }))
 			defer dst.Close()
 			src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, dst.URL, status) }))
 			defer src.Close()

@@ -9,7 +9,7 @@ import (
 
 func TestRepositoryCredentialsStayOnConfiguredOrigin(t *testing.T) {
 	received := false
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received = true; w.WriteHeader(200) }))
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { received = true; w.WriteHeader(http.StatusOK) }))
 	defer other.Close()
 	c, err := New(Config{URL: "https://gitlab.example.com", Token: "secret"})
 	if err != nil {

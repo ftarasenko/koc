@@ -25,7 +25,7 @@ func TestPushReportsRestoreFailure(t *testing.T) {
 		case http.MethodPatch:
 			patches++
 			if patches == 2 {
-				http.Error(w, "restore denied", 500)
+				http.Error(w, "restore denied", http.StatusInternalServerError)
 			} else {
 				_, _ = w.Write([]byte(`{}`))
 			}
@@ -57,7 +57,7 @@ func TestReplaceProtectionRestoresPreviousRule(t *testing.T) {
 						if cancelled {
 							cancel()
 						}
-						http.Error(w, "creation failed", 500)
+						http.Error(w, "creation failed", http.StatusInternalServerError)
 						return
 					}
 					if err := json.NewDecoder(r.Body).Decode(&restored); err != nil {

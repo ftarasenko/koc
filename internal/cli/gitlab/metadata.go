@@ -169,15 +169,7 @@ func (m *migration) protectBranch(ctx context.Context, b, existing gitlab.Protec
 		}
 	case exists:
 		if !m.opts.dryRun {
-			if err := m.env.dst.UnprotectBranch(ctx, m.dstID(), b.Name); err != nil {
-				return err
-			}
-			if err := m.env.dst.ProtectBranch(ctx, m.dstID(), b); err != nil {
-				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-				defer cancel()
-				if restoreErr := m.env.dst.ProtectBranch(rctx, m.dstID(), existing); restoreErr != nil {
-					return errors.Join(err, fmt.Errorf("restoring previous protection for %s: %w", b.Name, restoreErr))
-				}
+			if err := m.replaceProtection(ctx, b, existing); err != nil {
 				return err
 			}
 		}
@@ -189,6 +181,21 @@ func (m *migration) protectBranch(ctx context.Context, b, existing gitlab.Protec
 			}
 		}
 		m.row("protected branch", b.Name, m.act("create"), levelsDetail(b))
+	}
+	return nil
+}
+
+func (m *migration) replaceProtection(ctx context.Context, b, existing gitlab.ProtectedBranch) error {
+	if err := m.env.dst.UnprotectBranch(ctx, m.dstID(), b.Name); err != nil {
+		return err
+	}
+	if err := m.env.dst.ProtectBranch(ctx, m.dstID(), b); err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if restoreErr := m.env.dst.ProtectBranch(rctx, m.dstID(), existing); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restoring previous protection for %s: %w", b.Name, restoreErr))
+		}
+		return err
 	}
 	return nil
 }

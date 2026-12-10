@@ -2,9 +2,11 @@ package gitlabcli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/ftarasenko/koc/internal/gitlab"
 )
@@ -105,13 +107,14 @@ func (m *migration) syncVariable(ctx context.Context, v, existing gitlab.Variabl
 }
 
 func sameProtection(a, b gitlab.ProtectedBranch) bool {
-	return slices.Equal(gitlab.RoleLevels(a.PushAccessLevels), gitlab.RoleLevels(b.PushAccessLevels)) &&
-		slices.Equal(gitlab.RoleLevels(a.MergeAccessLevels), gitlab.RoleLevels(b.MergeAccessLevels)) &&
-		a.AllowForcePush == b.AllowForcePush
+	return slices.Equal(gitlab.ProtectionLevels(a.PushAccessLevels), gitlab.ProtectionLevels(b.PushAccessLevels)) &&
+		slices.Equal(gitlab.ProtectionLevels(a.MergeAccessLevels), gitlab.ProtectionLevels(b.MergeAccessLevels)) &&
+		slices.Equal(gitlab.ProtectionLevels(a.UnprotectAccessLevels), gitlab.ProtectionLevels(b.UnprotectAccessLevels)) &&
+		a.AllowForcePush == b.AllowForcePush && a.CodeOwnerApprovalRequired == b.CodeOwnerApprovalRequired
 }
 
 func levelsDetail(b gitlab.ProtectedBranch) string {
-	return fmt.Sprintf("push %v, merge %v", gitlab.RoleLevels(b.PushAccessLevels), gitlab.RoleLevels(b.MergeAccessLevels))
+	return fmt.Sprintf("push %v, merge %v, unprotect %v, force %t, code owners %t", gitlab.ProtectionLevels(b.PushAccessLevels), gitlab.ProtectionLevels(b.MergeAccessLevels), gitlab.ProtectionLevels(b.UnprotectAccessLevels), b.AllowForcePush, b.CodeOwnerApprovalRequired)
 }
 
 // protectedBranches copies branch rules; on a fresh project the rule GitLab adds on the first push yields to the source's.
@@ -150,18 +153,31 @@ func (m *migration) protectedBranches(ctx context.Context) error {
 }
 
 func (m *migration) protectBranch(ctx context.Context, b, existing gitlab.ProtectedBranch, exists bool) error {
+	if !gitlab.CanCopyProtection(b) || (exists && !gitlab.CanCopyProtection(existing)) {
+		m.gap("protected branch", b.Name, "user, group, deploy-key or multiple role entries require manual mapping; destination rule left unchanged")
+		return nil
+	}
 	switch {
 	case exists && sameProtection(b, existing):
 		m.row("protected branch", b.Name, "up to date", levelsDetail(b))
 	case exists && !m.fresh:
-		m.row("protected branch", b.Name, "kept",
-			"the destination rule differs ("+levelsDetail(existing)+"; source "+levelsDetail(b)+")")
+		detail := "the destination rule differs (" + levelsDetail(existing) + "; source " + levelsDetail(b) + ")"
+		if m.opts.verify {
+			m.gap("protected branch", b.Name, detail)
+		} else {
+			m.row("protected branch", b.Name, "kept", detail)
+		}
 	case exists:
 		if !m.opts.dryRun {
 			if err := m.env.dst.UnprotectBranch(ctx, m.dstID(), b.Name); err != nil {
 				return err
 			}
 			if err := m.env.dst.ProtectBranch(ctx, m.dstID(), b); err != nil {
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+				defer cancel()
+				if restoreErr := m.env.dst.ProtectBranch(rctx, m.dstID(), existing); restoreErr != nil {
+					return errors.Join(err, fmt.Errorf("restoring previous protection for %s: %w", b.Name, restoreErr))
+				}
 				return err
 			}
 		}

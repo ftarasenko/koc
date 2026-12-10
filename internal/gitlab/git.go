@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,20 @@ func (c *Client) GitRemote(p *Project) Remote {
 		u = c.cfg.URL + "/" + p.PathWithNamespace + ".git"
 	}
 	return Remote{URL: u, Cfg: c.cfg}
+}
+
+func validateRepoURL(origin, remote string) error {
+	base, err := url.Parse(origin)
+	if err != nil {
+		return errors.New("invalid GitLab origin")
+	}
+	u, err := url.Parse(remote)
+	if err != nil || u.User != nil || u.Host == "" ||
+		(u.Scheme != "http" && u.Scheme != "https") ||
+		!strings.EqualFold(u.Host, base.Host) || !strings.EqualFold(u.Scheme, base.Scheme) {
+		return errors.New("repository URL must use the configured GitLab origin and contain no userinfo")
+	}
+	return nil
 }
 
 // RefUpdate is one ref a push writes.
@@ -65,6 +80,9 @@ func (g Git) exec(ctx context.Context, dir string, r *Remote, stdin []byte, args
 	}
 	var cleanup func()
 	if r != nil {
+		if err := validateRepoURL(r.Cfg.URL, r.URL); err != nil {
+			return nil, err
+		}
 		var err error
 		var extra []string
 		extra, cleanup, err = remoteEnv(r.Cfg)
@@ -146,7 +164,7 @@ func exitCode(err error) int {
 // policy. A CA bundle is written to a temporary file that cleanup removes.
 func remoteEnv(cfg Config) ([]string, func(), error) {
 	auth := base64.StdEncoding.EncodeToString([]byte("oauth2:" + cfg.Token))
-	kv := [][2]string{{"http.extraHeader", "Authorization: Basic " + auth}}
+	kv := [][2]string{{"http.extraHeader", "Authorization: Basic " + auth}, {"http.followRedirects", "false"}}
 	cleanup := func() {}
 	switch {
 	case cfg.Insecure:

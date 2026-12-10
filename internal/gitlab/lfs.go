@@ -130,6 +130,9 @@ type lfsBatchObject struct {
 
 // lfsBatch asks the LFS server of repository repoURL for transfer actions.
 func (c *Client) lfsBatch(ctx context.Context, repoURL, op string, objs []LFSObject) ([]lfsBatchObject, error) {
+	if err := validateRepoURL(c.cfg.URL, repoURL); err != nil {
+		return nil, err
+	}
 	body, err := json.Marshal(map[string]any{"operation": op, "transfers": []string{"basic"}, "objects": objs})
 	if err != nil {
 		return nil, err

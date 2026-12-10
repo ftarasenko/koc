@@ -8,11 +8,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
 
+	outcome "github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/output"
 	"github.com/ftarasenko/koc/internal/vault"
 	"github.com/ftarasenko/koc/internal/vault/vaulttest"
@@ -152,6 +154,9 @@ func TestRegionAdopt_AppliesThenVerifies(t *testing.T) {
 	opts := adoptOpts()
 	opts.verify = true
 	out, err := runAdopt(t, c, opts)
+	if !errors.Is(err, outcome.ErrPartial) {
+		t.Errorf("drift error = %v; want ErrPartial", err)
+	}
 	if err == nil || !strings.Contains(out, "gitlab_scheduler_bot_password") || strings.Contains(out, "would") {
 		t.Errorf("verify after adopt: err %v, out:\n%s", err, out)
 	}

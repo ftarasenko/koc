@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ftarasenko/koc/internal/auth"
+	outcome "github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/output"
 	"github.com/ftarasenko/koc/internal/vault"
 )
@@ -178,7 +179,7 @@ func runRegionAdopt(ctx context.Context, client *vault.Client, o *output.Options
 		return err
 	}
 	if opts.verify {
-		return fmt.Errorf("%d change(s) still to make in %s", len(rows), opts.regionPath)
+		return fmt.Errorf("%d change(s) still to make in %s: %w", len(rows), opts.regionPath, &outcome.PartialError{Count: len(rows)})
 	}
 	return nil
 }

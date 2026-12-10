@@ -291,7 +291,13 @@ func variableFrom(key, scope string, body map[string]any, hidden bool) gitlab.Va
 func (s *Server) protectedAPI(w http.ResponseWriter, r *http.Request, p *Project, seg []string) {
 	switch {
 	case len(seg) == 1 && r.Method == http.MethodGet:
-		page(w, r, p.Protected)
+		rules := append([]gitlab.ProtectedBranch(nil), p.Protected...)
+		for i := range rules {
+			if rules[i].UnprotectAccessLevels == nil {
+				rules[i].UnprotectAccessLevels = []gitlab.AccessLevel{{AccessLevel: 40}}
+			}
+		}
+		page(w, r, rules)
 	case len(seg) == 1 && r.Method == http.MethodPost:
 		s.count(r, "protected_branches")
 		body := decode(r)
@@ -302,9 +308,10 @@ func (s *Server) protectedAPI(w http.ResponseWriter, r *http.Request, p *Project
 		}
 		b := gitlab.ProtectedBranch{
 			ID: s.id(), Name: name, AllowForcePush: boolean(body, "allow_force_push"),
-			PushAccessLevels:      []gitlab.AccessLevel{{AccessLevel: levelOr(body, "push_access_level", 40)}},
-			MergeAccessLevels:     []gitlab.AccessLevel{{AccessLevel: levelOr(body, "merge_access_level", 40)}},
-			UnprotectAccessLevels: []gitlab.AccessLevel{{AccessLevel: levelOr(body, "unprotect_access_level", 40)}},
+			CodeOwnerApprovalRequired: boolean(body, "code_owner_approval_required"),
+			PushAccessLevels:          []gitlab.AccessLevel{{AccessLevel: levelOr(body, "push_access_level", 40)}},
+			MergeAccessLevels:         []gitlab.AccessLevel{{AccessLevel: levelOr(body, "merge_access_level", 40)}},
+			UnprotectAccessLevels:     []gitlab.AccessLevel{{AccessLevel: levelOr(body, "unprotect_access_level", 40)}},
 		}
 		p.Protected = append(p.Protected, b)
 		writeJSON(w, http.StatusCreated, b)

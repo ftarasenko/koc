@@ -2,8 +2,10 @@ package gitlabcli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -457,7 +459,7 @@ func (m *migration) planLFS(ctx context.Context) ([]gitlab.LFSObject, error) {
 
 // push writes the planned refs. A force push to a protected branch that does
 // not allow one is let through for that push only.
-func (m *migration) push(ctx context.Context, updates []gitlab.RefUpdate) error {
+func (m *migration) push(ctx context.Context, updates []gitlab.RefUpdate) (result error) {
 	restore, err := m.unlockForcePush(ctx, updates)
 	defer func() {
 		// The run's context may already be cancelled (Ctrl-C mid-push); the lock must still come back.
@@ -465,7 +467,9 @@ func (m *migration) push(ctx context.Context, updates []gitlab.RefUpdate) error 
 		defer cancel()
 		for _, b := range restore {
 			if err := m.env.dst.SetForcePush(rctx, m.dstProj.ID, b, false); err != nil {
-				fmt.Fprintf(os.Stderr, "WARNING: could not restore allow_force_push=false on %s: %v\n", b, err)
+				undo := fmt.Sprintf("PATCH %s/api/v4/projects/%d/protected_branches/%s with allow_force_push=false", m.env.dst.URL(), m.dstProj.ID, url.PathEscape(b))
+				result = errors.Join(result, fmt.Errorf("restoring protection on %s failed: %w; undo: %s", b, err, undo))
+				fmt.Fprintf(os.Stderr, "WARNING: restore failed; undo: %s\n", undo)
 			}
 		}
 	}()

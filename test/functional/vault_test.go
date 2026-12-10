@@ -117,8 +117,8 @@ func TestVaultKV_Copy(t *testing.T) {
 	}
 	rw.ok(t, "vault", "kv", "copy", "-r", "--verify", "/reg", "/copy")
 	s.Put("", "secret_v2", "copy/a/openrc", map[string]any{"OS_PASSWORD": "changed"})
-	if msg := rw.fails(t, "vault", "kv", "copy", "-r", "--verify", "/reg", "/copy"); !strings.Contains(msg, "1 secret(s) differ") {
-		t.Errorf("verify after a change on the destination: stderr %q", msg)
+	if res := rw.run(t, "vault", "kv", "copy", "-r", "--verify", "/reg", "/copy"); res.code != 3 || !strings.Contains(res.stderr, "1 secret(s) differ") {
+		t.Errorf("verify after drift: exit %d, stderr %q", res.code, res.stderr)
 	}
 
 	ro := vaultRunner(s, "VAULT_ROLE_ID=reader", "VAULT_SECRET_ID=r")
@@ -365,8 +365,8 @@ func TestVaultRegion_Adopt(t *testing.T) {
 	if len(plan) != 3 {
 		t.Errorf("--dry-run planned %d change(s), want the two Nexus passwords and haproxy_pem: %v", len(plan), plan)
 	}
-	if msg := r.fails(t, "vault", "region", "adopt", "--verify", "reg"); !strings.Contains(msg, "3 change(s) still to make") {
-		t.Errorf("verify before adopt: stderr %q", msg)
+	if res := r.run(t, "vault", "region", "adopt", "--verify", "reg"); res.code != 3 || !strings.Contains(res.stderr, "3 change(s) still to make") {
+		t.Errorf("verify before adopt: exit %d, stderr %q", res.code, res.stderr)
 	}
 
 	r.ok(t, "vault", "region", "adopt", "reg")

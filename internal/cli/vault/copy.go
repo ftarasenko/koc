@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	outcome "github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/output"
 	"github.com/ftarasenko/koc/internal/vault"
 )
@@ -184,7 +185,7 @@ func (s copySession) verify(ctx context.Context, o *output.Options, rels []strin
 	if err := o.WriteList(w, output.Table{Columns: kvCopyColumns, Rows: rows}); err != nil {
 		return err
 	}
-	return fmt.Errorf("%d secret(s) differ from the source", len(rows))
+	return fmt.Errorf("%d secret(s) differ from the source: %w", len(rows), &outcome.PartialError{Count: len(rows)})
 }
 
 // sourceDeleted: a secret the listing returned but whose latest version is

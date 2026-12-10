@@ -3,10 +3,12 @@ package vaultcli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	outcome "github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/output"
 	"github.com/ftarasenko/koc/internal/vault"
 	"github.com/ftarasenko/koc/internal/vault/vaulttest"
@@ -35,6 +37,9 @@ func TestRunKVCopy_Verify(t *testing.T) {
 	err = runKVCopy(ctx, src, dst, o, opts, &buf)
 	if err == nil || !strings.Contains(err.Error(), "2 secret(s) differ") {
 		t.Errorf("err = %v; want 2 secrets differing", err)
+	}
+	if !errors.Is(err, outcome.ErrPartial) {
+		t.Errorf("drift error = %v; want ErrPartial", err)
 	}
 	out := buf.String()
 	for _, want := range []string{"reg/passwords_yml 2 differs: extra, nexus", "reg/ssl/ca 1 missing"} {

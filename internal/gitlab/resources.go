@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -249,6 +250,9 @@ func (c *Client) ProtectedBranches(ctx context.Context, pid int) ([]ProtectedBra
 
 // ProtectBranch creates a branch protection rule from role-based levels.
 func (c *Client) ProtectBranch(ctx context.Context, pid int, b ProtectedBranch) error {
+	if !CanCopyProtection(b) {
+		return errors.New("branch protection contains entries requiring manual mapping")
+	}
 	body := map[string]any{
 		"name":                         b.Name,
 		"allow_force_push":             b.AllowForcePush,
@@ -435,4 +439,35 @@ func IsNotFound(err error) bool { return isNotFound(err) }
 func SameKey(a, b string) bool {
 	fa, fb := strings.Fields(a), strings.Fields(b)
 	return len(fa) >= 2 && len(fb) >= 2 && fa[0] == fb[0] && fa[1] == fb[1]
+}
+
+// CanCopyProtection reports whether a rule can be copied without instance-local identity mapping.
+func CanCopyProtection(b ProtectedBranch) bool {
+	for _, levels := range [][]AccessLevel{b.PushAccessLevels, b.MergeAccessLevels, b.UnprotectAccessLevels} {
+		if len(levels) > 1 {
+			return false
+		}
+		for _, l := range levels {
+			if l.UserID != nil || l.GroupID != nil || l.DeployKeyID != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ProtectionLevels returns sorted role levels and identities for comparing complete allow lists.
+func ProtectionLevels(levels []AccessLevel) []string {
+	out := make([]string, 0, len(levels))
+	for _, l := range levels {
+		identity := func(id *int) string {
+			if id == nil {
+				return "-"
+			}
+			return strconv.Itoa(*id)
+		}
+		out = append(out, fmt.Sprintf("%d/user:%s/group:%s/key:%s", l.AccessLevel, identity(l.UserID), identity(l.GroupID), identity(l.DeployKeyID)))
+	}
+	slices.Sort(out)
+	return out
 }

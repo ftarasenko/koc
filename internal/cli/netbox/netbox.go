@@ -23,6 +23,8 @@ a command-line argument is visible in the process list.`
 
 type endpointFlags struct {
 	url, token, cacert string
+	tokenEnv           string
+	tokenFlag          *pflag.Flag
 	insecure           bool
 	mediaDir           string
 }
@@ -30,8 +32,10 @@ type endpointFlags struct {
 func (e *endpointFlags) add(fs *pflag.FlagSet, prefix, envPrefix, what string) {
 	fs.StringVar(&e.url, prefix+"netbox-url", os.Getenv(envPrefix+"URL"),
 		fmt.Sprintf("%s NetBox URL (env %sURL)", what, envPrefix))
-	fs.StringVar(&e.token, prefix+"netbox-token", os.Getenv(envPrefix+"TOKEN"),
+	e.tokenEnv = envPrefix + "TOKEN"
+	fs.StringVar(&e.token, prefix+"netbox-token", "",
 		fmt.Sprintf("%s NetBox API token (env %sTOKEN)", what, envPrefix))
+	e.tokenFlag = fs.Lookup(prefix + "netbox-token")
 	fs.StringVar(&e.cacert, prefix+"netbox-cacert", os.Getenv(envPrefix+"CACERT"),
 		fmt.Sprintf("CA bundle for the %s NetBox (env %sCACERT)", what, envPrefix))
 	fs.BoolVar(&e.insecure, "insecure-"+prefix+"netbox", auth.EnvBool(envPrefix+"SKIP_VERIFY"),
@@ -42,7 +46,11 @@ func (e *endpointFlags) client(a *auth.Options, what string) (*netbox.Client, er
 	if e.url == "" {
 		return nil, fmt.Errorf("%s NetBox URL is required", what)
 	}
-	cfg := netbox.Config{URL: e.url, Token: e.token, Insecure: e.insecure, Timeout: a.Timeout, Debug: a.Debug, MediaDir: e.mediaDir}
+	token := e.token
+	if e.tokenFlag != nil && !e.tokenFlag.Changed {
+		token = os.Getenv(e.tokenEnv)
+	}
+	cfg := netbox.Config{URL: e.url, Token: token, Insecure: e.insecure, Timeout: a.Timeout, Debug: a.Debug, MediaDir: e.mediaDir}
 	if e.cacert != "" && !e.insecure {
 		pem, err := os.ReadFile(e.cacert)
 		if err != nil {

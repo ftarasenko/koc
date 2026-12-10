@@ -28,14 +28,18 @@ token on the destination.`
 // endpointFlags are the connection settings of one GitLab instance.
 type endpointFlags struct {
 	url, token, cacert string
+	tokenEnv           string
+	tokenFlag          *pflag.Flag
 	insecure           bool
 }
 
 func (e *endpointFlags) add(fs *pflag.FlagSet, prefix, envPrefix, what string) {
 	fs.StringVar(&e.url, prefix+"gitlab-url", os.Getenv(envPrefix+"URL"),
 		fmt.Sprintf("%s GitLab URL (env %sURL)", what, envPrefix))
-	fs.StringVar(&e.token, prefix+"gitlab-token", os.Getenv(envPrefix+"TOKEN"),
+	e.tokenEnv = envPrefix + "TOKEN"
+	fs.StringVar(&e.token, prefix+"gitlab-token", "",
 		fmt.Sprintf("%s GitLab access token (env %sTOKEN)", what, envPrefix))
+	e.tokenFlag = fs.Lookup(prefix + "gitlab-token")
 	fs.StringVar(&e.cacert, prefix+"gitlab-cacert", os.Getenv(envPrefix+"CACERT"),
 		fmt.Sprintf("CA bundle for the %s GitLab (env %sCACERT)", what, envPrefix))
 	fs.BoolVar(&e.insecure, "insecure-"+prefix+"gitlab", auth.EnvBool(envPrefix+"SKIP_VERIFY"),
@@ -46,7 +50,11 @@ func (e *endpointFlags) client(a *auth.Options, what string) (*gitlab.Client, er
 	if e.url == "" {
 		return nil, fmt.Errorf("%s GitLab URL is required", what)
 	}
-	cfg := gitlab.Config{URL: e.url, Token: e.token, Insecure: e.insecure, Timeout: a.Timeout, Debug: a.Debug}
+	token := e.token
+	if e.tokenFlag != nil && !e.tokenFlag.Changed {
+		token = os.Getenv(e.tokenEnv)
+	}
+	cfg := gitlab.Config{URL: e.url, Token: token, Insecure: e.insecure, Timeout: a.Timeout, Debug: a.Debug}
 	if e.cacert != "" && !e.insecure {
 		pem, err := os.ReadFile(e.cacert)
 		if err != nil {

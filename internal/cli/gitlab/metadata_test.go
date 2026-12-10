@@ -182,3 +182,24 @@ func TestMembersStopOnCancel(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrateUnsupportedProtectionReturnsPartial(t *testing.T) {
+	src, sp := seedSource(t)
+	dst := seedDestination(t)
+	id := 123
+	sp.Protected[0].PushAccessLevels = append(sp.Protected[0].PushAccessLevels, gitlab.AccessLevel{UserID: &id, AccessLevel: 40})
+	rows, err := migrate(t, src, dst, migrateOptions{})
+	if !errors.Is(err, outcome.ErrPartial) {
+		t.Fatalf("migration error=%v; want partial", err)
+	}
+	wantAction(t, rows, "protected branch", "master", "not copied")
+	before := writes(dst)
+	rows, err = migrate(t, src, dst, migrateOptions{verify: true})
+	if !errors.Is(err, outcome.ErrPartial) {
+		t.Fatalf("verify error=%v; want partial", err)
+	}
+	wantAction(t, rows, "protected branch", "master", "not copied")
+	if writes(dst) != before {
+		t.Fatal("verify wrote protection changes")
+	}
+}

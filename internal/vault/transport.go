@@ -70,6 +70,9 @@ func sameHostRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Host == origin.Host && req.URL.Scheme == origin.Scheme {
 		return nil
 	}
+	if via[0].Body != nil && via[0].Body != http.NoBody {
+		return fmt.Errorf("refusing cross-origin redirect with a request body")
+	}
 	for _, h := range credentialHeaders {
 		req.Header.Del(h)
 	}

@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -81,6 +82,17 @@ func New(t testing.TB, version string) *Server {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available")
+	}
+	backend, err := exec.CommandContext(t.Context(), "git", "--exec-path").Output()
+	if err != nil {
+		t.Skipf("git http-backend unavailable: %v", err)
+	}
+	backendPath := filepath.Join(strings.TrimSpace(string(backend)), "git-http-backend")
+	if runtime.GOOS == "windows" {
+		backendPath += ".exe"
+	}
+	if info, err := os.Stat(backendPath); err != nil || info.IsDir() {
+		t.Skip("git http-backend not available")
 	}
 	s := &Server{
 		Token: "glpat-test-" + strconv.Itoa(os.Getpid()), Version: version, t: t, root: t.TempDir(), nextID: 100,

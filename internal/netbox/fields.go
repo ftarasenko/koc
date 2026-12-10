@@ -43,7 +43,7 @@ func (x *index) value(f Field, o Object) any {
 		if isEmpty(v) {
 			return nil
 		}
-		return true
+		return o["_koc_media_"+f.Name]
 	case kindRef:
 		if isEmpty(v) {
 			return nil

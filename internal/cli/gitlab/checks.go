@@ -125,11 +125,11 @@ func (m *migration) checkIncludes(ctx context.Context, rev string) {
 		return
 	}
 	for _, inc := range incs {
-		if inc.Ref == "" || strings.Contains(inc.Ref, "$") {
+		if strings.Contains(inc.Ref, "$") || strings.Contains(inc.Project, "$") {
 			continue
 		}
 		name := inc.Project + "@" + inc.Ref
-		found, err := m.env.dst.RefExists(ctx, inc.Project, inc.Ref)
+		found, err := m.env.dst.IncludeExists(ctx, inc.Project, inc.Ref)
 		switch {
 		case err != nil:
 			m.row("check", name, "unchecked", err.Error())

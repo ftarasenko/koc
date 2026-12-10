@@ -108,9 +108,10 @@ type secret struct {
 }
 
 type version struct {
-	data    map[string]any
-	created time.Time
-	deleted time.Time
+	data      map[string]any
+	created   time.Time
+	deleted   time.Time
+	destroyed bool
 }
 
 // Option configures a Server.
@@ -203,6 +204,17 @@ func (s *Server) SoftDelete(namespace, mount, path string) {
 	defer s.mu.Unlock()
 	if sec := s.secrets[key(namespace, mount, path)]; sec != nil && len(sec.versions) > 0 {
 		sec.versions[len(sec.versions)-1].deleted = time.Now().UTC()
+	}
+}
+
+// Destroy removes the latest version's data while retaining its metadata.
+func (s *Server) Destroy(namespace, mount, path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sec := s.secrets[key(namespace, mount, path)]; sec != nil && len(sec.versions) > 0 {
+		v := &sec.versions[len(sec.versions)-1]
+		v.destroyed = true
+		v.data = nil
 	}
 }
 
@@ -375,7 +387,7 @@ func versionMeta(v version, n int) map[string]any {
 		"created_time":    v.created.Format(time.RFC3339Nano),
 		"custom_metadata": nil,
 		"deletion_time":   deleted,
-		"destroyed":       false,
+		"destroyed":       v.destroyed,
 		"version":         n,
 	}
 }
@@ -396,7 +408,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, k string) {
 		n = v
 	}
 	v := sec.versions[n-1]
-	if !v.deleted.IsZero() {
+	if !v.deleted.IsZero() || v.destroyed {
 		// A deleted version is a 404 that still carries its metadata.
 		writeJSON(w, http.StatusNotFound, map[string]any{"data": map[string]any{"data": nil, "metadata": versionMeta(v, n)}})
 		return
@@ -406,11 +418,24 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, k string) {
 
 func (s *Server) write(w http.ResponseWriter, r *http.Request, k string) {
 	var body struct {
-		Data map[string]any `json:"data"`
+		Data    map[string]any `json:"data"`
+		Options struct {
+			CAS *int `json:"cas"`
+		} `json:"options"`
 	}
 	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err := json.Unmarshal(raw, &body); err != nil || body.Data == nil {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&body); err != nil || body.Data == nil {
 		writeErrors(w, http.StatusBadRequest, "no data provided")
+		return
+	}
+	current := 0
+	if sec := s.secrets[k]; sec != nil {
+		current = len(sec.versions)
+	}
+	if body.Options.CAS != nil && *body.Options.CAS != current {
+		writeErrors(w, http.StatusBadRequest, "check-and-set parameter did not match the current version")
 		return
 	}
 	ns, rest, _ := strings.Cut(k, "\x00")

@@ -141,7 +141,7 @@ func (m *migration) protectedBranches(ctx context.Context) error {
 			return fmt.Errorf("protected branch %s: %w", b.Name, err)
 		}
 	}
-	if auto, ok := have[m.srcProj.DefaultBranch]; ok && m.fresh && !inSource[auto.Name] {
+	if auto, ok := have[m.srcProj.DefaultBranch]; ok && m.fresh && !m.priorProtections[auto.Name] && !inSource[auto.Name] {
 		if !m.opts.dryRun {
 			if err := m.env.dst.UnprotectBranch(ctx, m.dstID(), auto.Name); err != nil {
 				return fmt.Errorf("protected branch %s: %w", auto.Name, err)
@@ -160,7 +160,7 @@ func (m *migration) protectBranch(ctx context.Context, b, existing gitlab.Protec
 	switch {
 	case exists && sameProtection(b, existing):
 		m.row("protected branch", b.Name, "up to date", levelsDetail(b))
-	case exists && !m.fresh:
+	case exists && (!m.fresh || m.priorProtections[b.Name]):
 		detail := "the destination rule differs (" + levelsDetail(existing) + "; source " + levelsDetail(b) + ")"
 		if m.opts.verify {
 			m.gap("protected branch", b.Name, detail)
@@ -205,19 +205,28 @@ func (m *migration) protectedTags(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("source protected tags: %w", err)
 	}
-	have := map[string]bool{}
+	have := map[string]gitlab.ProtectedTag{}
 	if m.dstProj != nil {
 		dst, err := m.env.dst.ProtectedTags(ctx, m.dstID())
 		if err != nil {
 			return fmt.Errorf("destination protected tags: %w", err)
 		}
 		for _, t := range dst {
-			have[t.Name] = true
+			have[t.Name] = t
 		}
 	}
 	for _, t := range src {
-		if have[t.Name] {
-			m.row("protected tag", t.Name, "kept", "already protected on the destination")
+		existing, exists := have[t.Name]
+		if !gitlab.CanCopyProtection(gitlab.ProtectedBranch{PushAccessLevels: t.CreateAccessLevels}) || (exists && !gitlab.CanCopyProtection(gitlab.ProtectedBranch{PushAccessLevels: existing.CreateAccessLevels})) {
+			m.gap("protected tag", t.Name, "allow list requires manual identity mapping; destination rule left unchanged")
+			continue
+		}
+		if exists {
+			if slices.Equal(gitlab.ProtectionLevels(t.CreateAccessLevels), gitlab.ProtectionLevels(existing.CreateAccessLevels)) {
+				m.row("protected tag", t.Name, "up to date", "")
+			} else {
+				m.gap("protected tag", t.Name, "destination create allow list differs; reconcile manually")
+			}
 			continue
 		}
 		if !m.opts.dryRun {
@@ -305,8 +314,12 @@ func (m *migration) deployKeys(ctx context.Context) error {
 		}
 	}
 	for _, k := range src {
-		if slices.ContainsFunc(dst, func(d gitlab.DeployKey) bool { return gitlab.SameKey(d.Key, k.Key) }) {
-			m.row("deploy key", k.Title, "up to date", "")
+		if i := slices.IndexFunc(dst, func(d gitlab.DeployKey) bool { return gitlab.SameKey(d.Key, k.Key) }); i >= 0 {
+			if dst[i].CanPush != k.CanPush || deref(dst[i].ExpiresAt) != deref(k.ExpiresAt) {
+				m.gap("deploy key", k.Title, "push permission or expiration differs; reconcile manually")
+			} else {
+				m.row("deploy key", k.Title, "up to date", "")
+			}
 			continue
 		}
 		if !m.opts.dryRun {
@@ -367,8 +380,7 @@ func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
 	case err != nil && ctx.Err() != nil:
 		return ctx.Err()
 	case err != nil:
-		m.gap("member", mem.Username, err.Error())
-		return nil
+		return fmt.Errorf("member %s lookup: %w", mem.Username, err)
 	case u == nil:
 		m.gap("member", mem.Username, "no such user on the destination")
 		return nil
@@ -381,8 +393,7 @@ func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			m.gap("member", mem.Username, err.Error())
-			return nil
+			return fmt.Errorf("member %s: %w", mem.Username, err)
 		}
 	}
 	m.row("member", mem.Username, m.act("add"), fmt.Sprintf("access level %d", mem.AccessLevel))
@@ -390,6 +401,14 @@ func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
 }
 
 func (m *migration) syncMember(ctx context.Context, src, dst gitlab.Member) error {
+	if src.State != "" && src.State != "active" || botUser.MatchString(src.Username) {
+		m.row("member", src.Username, "not copied", "source user is inactive or an access-token bot")
+		return nil
+	}
+	if dst.State != "active" {
+		m.gap("member", src.Username, "user is "+dst.State+" on the destination")
+		return nil
+	}
 	if dst.AccessLevel == src.AccessLevel && deref(dst.ExpiresAt) == deref(src.ExpiresAt) {
 		m.row("member", src.Username, "up to date", "")
 		return nil

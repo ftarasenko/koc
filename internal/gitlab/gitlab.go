@@ -45,7 +45,7 @@ type Config struct {
 	Token     string // personal, project, group or OAuth access token
 	CACertPEM []byte
 	Insecure  bool
-	// Timeout caps one request; zero means defaultTimeout, negative disables it.
+	// Timeout caps one request; zero or negative leaves the whole exchange uncapped.
 	Timeout time.Duration
 	Debug   bool
 }
@@ -73,10 +73,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	warnCleartext("the GitLab endpoint", cfg.URL)
 	timeout := cfg.Timeout
-	switch {
-	case timeout == 0:
-		timeout = defaultTimeout
-	case timeout < 0:
+	if timeout < 0 {
 		timeout = 0
 	}
 	return &Client{cfg: cfg, hc: newHTTPClient(tlsCfg, timeout), retryWait: 2 * time.Second}, nil

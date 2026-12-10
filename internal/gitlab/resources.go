@@ -2,6 +2,7 @@ package gitlab
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -77,6 +78,12 @@ type ScheduleVariable struct {
 	VariableType string `json:"variable_type"`
 }
 
+// ScheduleInput is a typed JSON input passed to a scheduled pipeline.
+type ScheduleInput struct {
+	Name  string          `json:"name"`
+	Value json.RawMessage `json:"value"`
+}
+
 // Schedule is a pipeline schedule.
 type Schedule struct {
 	ID           int                `json:"id"`
@@ -86,6 +93,7 @@ type Schedule struct {
 	CronTimezone string             `json:"cron_timezone"`
 	Active       bool               `json:"active"`
 	Variables    []ScheduleVariable `json:"variables"`
+	Inputs       []ScheduleInput    `json:"inputs,omitempty"`
 }
 
 // DeployKey is a deploy key as enabled on a project.
@@ -230,6 +238,7 @@ func variableBody(v Variable, value string) map[string]any {
 		"raw":               v.Raw,
 		"environment_scope": scopeOf(v),
 	}
+	body["description"] = ""
 	if v.Description != nil {
 		body["description"] = *v.Description
 	}
@@ -291,6 +300,9 @@ func (c *Client) ProtectedTags(ctx context.Context, pid int) ([]ProtectedTag, er
 
 // ProtectTag creates a tag protection rule.
 func (c *Client) ProtectTag(ctx context.Context, pid int, t ProtectedTag) error {
+	if !CanCopyProtection(ProtectedBranch{PushAccessLevels: t.CreateAccessLevels}) {
+		return errors.New("tag protection contains entries requiring manual mapping")
+	}
 	body := map[string]any{"name": t.Name}
 	if l, ok := roleLevel(t.CreateAccessLevels); ok {
 		body["create_access_level"] = l
@@ -335,6 +347,7 @@ func (c *Client) Schedules(ctx context.Context, pid int) ([]Schedule, error) {
 			return nil, err
 		}
 		list[i].Variables = full.Variables
+		list[i].Inputs = full.Inputs
 	}
 	return list, nil
 }
@@ -348,6 +361,9 @@ func (c *Client) CreateSchedule(ctx context.Context, pid int, s Schedule, active
 		"ref":         s.Ref,
 		"cron":        s.Cron,
 		"active":      false,
+	}
+	if len(s.Inputs) > 0 {
+		body["inputs"] = s.Inputs
 	}
 	if s.CronTimezone != "" {
 		body["cron_timezone"] = s.CronTimezone

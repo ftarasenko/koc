@@ -1,9 +1,11 @@
 package vaultcli
 
 import (
+	"bytes"
 	"crypto/rsa"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -45,8 +47,13 @@ func runKVDecrypt(r io.Reader, priv *rsa.PrivateKey, o *output.Options, w io.Wri
 		}
 
 		var data map[string]any
-		if err := json.Unmarshal(plaintext, &data); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(plaintext))
+		decoder.UseNumber()
+		if err := decoder.Decode(&data); err != nil {
 			return fmt.Errorf("%s: decrypted payload is not a JSON secret: %w", tc.Name, err)
+		}
+		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			return fmt.Errorf("%s: payload has trailing JSON data", tc.Name)
 		}
 		for _, k := range sortedKeys(data) {
 			rows = append(rows, []any{tc.Name, k, data[k]})

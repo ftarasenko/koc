@@ -47,12 +47,14 @@ func TestContract(t *testing.T) {
 			wantStatus: 404, wantBody: `{"errors":[]}`},
 		{name: "read soft-deleted latest", method: "GET", path: "/v1/secret_v2/data/gone", token: "root",
 			wantStatus: 404, wantBody: `"data":null`},
+		{name: "read destroyed version", method: "GET", path: "/v1/secret_v2/data/destroyed", token: "root", wantStatus: 404, wantBody: `"destroyed":true`},
+		{name: "conditional write with stale version", method: "POST", path: "/v1/secret_v2/data/a/b", token: "root", body: `{"data":{"k":"stale"},"options":{"cas":1}}`, wantStatus: 400, wantBody: `{"errors":["check-and-set parameter did not match the current version"]}`},
 		{name: "metadata of existing secret", method: "GET", path: "/v1/secret_v2/metadata/a/b", token: "root",
 			wantStatus: 200, wantBody: `"current_version":2`},
 		{name: "metadata of missing secret", method: "GET", path: "/v1/secret_v2/metadata/nope", token: "root",
 			wantStatus: 404, wantBody: `{"errors":[]}`},
 		{name: "list root, folder keeps its slash", method: "GET", path: "/v1/secret_v2/metadata/?list=true", token: "root",
-			wantStatus: 200, wantBody: `"keys":["a/","gone"]`},
+			wantStatus: 200, wantBody: `"keys":["a/","destroyed","gone"]`},
 		{name: "LIST verb", method: "LIST", path: "/v1/secret_v2/metadata/a", token: "root",
 			wantStatus: 200, wantBody: `"keys":["b"]`},
 		{name: "list with trailing slash", method: "GET", path: "/v1/secret_v2/metadata/a/?list=true", token: "root",
@@ -147,6 +149,8 @@ func contractTarget(t *testing.T) string {
 	s.Put("", "secret_v2", "a/b", map[string]any{"k": "v2"})
 	s.Put("", "secret_v2", "gone", map[string]any{"k": "x"})
 	s.SoftDelete("", "secret_v2", "gone")
+	s.Put("", "secret_v2", "destroyed", map[string]any{"k": "x"})
+	s.Destroy("", "secret_v2", "destroyed")
 	s.AddAppRole("role-1", "secret-1", vaulttest.ReadOnly)
 	s.AddToken("reader", vaulttest.ReadOnly)
 	return s.URL
@@ -187,6 +191,8 @@ func seedReal(t *testing.T, addr string) {
 	call("", "POST", "/v1/secret_v2/data/a/b", `{"data":{"k":"v2"}}`, true)
 	call("", "POST", "/v1/secret_v2/data/gone", `{"data":{"k":"x"}}`, true)
 	call("", "DELETE", "/v1/secret_v2/data/gone", ``, true)
+	call("", "POST", "/v1/secret_v2/data/destroyed", `{"data":{"k":"x"}}`, true)
+	call("", "POST", "/v1/secret_v2/destroy/destroyed", `{"versions":[1]}`, true)
 	call("", "PUT", "/v1/sys/policies/acl/koc-read", `{"policy":"path \"secret_v2/*\" { capabilities = [\"read\", \"list\"] }"}`, true)
 	call("", "POST", "/v1/sys/auth/approle", `{"type":"approle"}`, false)
 	call("", "POST", "/v1/auth/approle/role/koc", `{"token_policies":"koc-read"}`, true)

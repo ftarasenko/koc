@@ -1,7 +1,9 @@
 package gitlab
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -29,7 +31,7 @@ func scheduleVariables(s Schedule) map[string]ScheduleVariable {
 // SameSchedule compares timezone, desired activation and source variables;
 // destination-only variables are preserved.
 func SameSchedule(src, dst Schedule, active bool) bool {
-	if scheduleTimezone(src) != scheduleTimezone(dst) || dst.Active != active {
+	if scheduleTimezone(src) != scheduleTimezone(dst) || dst.Active != active || !sameScheduleInputs(src, dst) {
 		return false
 	}
 	have := scheduleVariables(dst)
@@ -46,11 +48,14 @@ func (c *Client) UpdateSchedule(ctx context.Context, pid int, src, dst Schedule,
 	if err := c.syncScheduleVariables(ctx, pid, dst.ID, src, dst); err != nil {
 		return err
 	}
-	if scheduleTimezone(src) == scheduleTimezone(dst) && dst.Active == active {
+	if scheduleTimezone(src) == scheduleTimezone(dst) && dst.Active == active && sameScheduleInputs(src, dst) {
 		return nil
 	}
-	_, err := c.do(ctx, http.MethodPut, projectPath(pid, "pipeline_schedules/"+strconv.Itoa(dst.ID)),
-		map[string]any{"cron_timezone": scheduleTimezone(src), "active": active}, nil)
+	body := map[string]any{"cron_timezone": scheduleTimezone(src), "active": active}
+	if len(src.Inputs) > 0 {
+		body["inputs"] = src.Inputs
+	}
+	_, err := c.do(ctx, http.MethodPut, projectPath(pid, "pipeline_schedules/"+strconv.Itoa(dst.ID)), body, nil)
 	return err
 }
 
@@ -81,4 +86,22 @@ func (c *Client) syncScheduleVariables(ctx context.Context, pid, sid int, src, d
 		}
 	}
 	return nil
+}
+
+func sameScheduleInputs(src, dst Schedule) bool {
+	have := make(map[string]json.RawMessage, len(dst.Inputs))
+	for _, input := range dst.Inputs {
+		have[input.Name] = input.Value
+	}
+	for _, input := range src.Inputs {
+		got, ok := have[input.Name]
+		if !ok {
+			return false
+		}
+		var a, b bytes.Buffer
+		if json.Compact(&a, input.Value) != nil || json.Compact(&b, got) != nil || !bytes.Equal(a.Bytes(), b.Bytes()) {
+			return false
+		}
+	}
+	return true
 }

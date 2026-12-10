@@ -214,7 +214,11 @@ func (g Git) LsRemote(ctx context.Context, r Remote) (map[string]string, error) 
 
 // Mirror clones r as a bare mirror into dir, which must not exist.
 func (g Git) Mirror(ctx context.Context, r Remote, dir string) error {
-	_, err := g.run(ctx, filepath.Dir(dir), &r, "clone", "--mirror", "--quiet", r.URL, dir)
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	_, err = g.run(ctx, filepath.Dir(absolute), &r, "clone", "--mirror", "--quiet", r.URL, absolute)
 	return err
 }
 

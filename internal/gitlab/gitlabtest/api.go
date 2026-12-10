@@ -1,6 +1,7 @@
 package gitlabtest
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
@@ -126,13 +127,8 @@ func (s *Server) projectAPI(w http.ResponseWriter, r *http.Request, p *Project, 
 			p.DefaultBranch = b
 		}
 		writeJSON(w, http.StatusOK, s.projectJSON(p))
-	case len(seg) == 3 && seg[0] == "repository" && (seg[1] == "branches" || seg[1] == "tags"):
-		kind := map[string]string{"branches": "refs/heads/", "tags": "refs/tags/"}[seg[1]]
-		if s.Ref(p, kind+unescape(seg[2])) == "" {
-			notFound(w, "Branch")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"name": unescape(seg[2])})
+	case len(seg) == 3 && seg[0] == "repository":
+		s.repositoryAPI(w, p, seg)
 	case seg[0] == "variables":
 		s.variablesAPI(w, r, p, seg)
 	case seg[0] == "protected_branches":
@@ -140,16 +136,7 @@ func (s *Server) projectAPI(w http.ResponseWriter, r *http.Request, p *Project, 
 	case sub == "protected_tags" && r.Method == http.MethodGet:
 		page(w, r, p.ProtectedTags)
 	case sub == "protected_tags" && r.Method == http.MethodPost:
-		s.count(r, "protected_tags")
-		body := decode(r)
-		name := str(body, "name")
-		if slices.ContainsFunc(p.ProtectedTags, func(t gitlab.ProtectedTag) bool { return t.Name == name }) {
-			writeJSON(w, http.StatusConflict, map[string]any{"message": "Protected tag '" + name + "' already exists"})
-			return
-		}
-		t := gitlab.ProtectedTag{Name: name, CreateAccessLevels: []gitlab.AccessLevel{{AccessLevel: levelOr(body, "create_access_level", 40)}}}
-		p.ProtectedTags = append(p.ProtectedTags, t)
-		writeJSON(w, http.StatusCreated, t)
+		s.postProtectedTag(w, r, p)
 	case seg[0] == "pipeline_schedules":
 		s.schedulesAPI(w, r, p, seg)
 	case seg[0] == "deploy_keys":
@@ -161,19 +148,11 @@ func (s *Server) projectAPI(w http.ResponseWriter, r *http.Request, p *Project, 
 	case sub == "members" && r.Method == http.MethodPost:
 		s.addMember(w, r, p)
 	case len(seg) == 2 && seg[0] == "members" && r.Method == http.MethodGet:
-		id, _ := strconv.Atoi(seg[1])
-		for _, member := range p.Members {
-			if member.ID == id {
-				writeJSON(w, http.StatusOK, member)
-				return
-			}
-		}
-		notFound(w, "Member")
+		s.getMember(w, p, seg[1])
 	case len(seg) == 2 && seg[0] == "members" && r.Method == http.MethodPut:
 		s.updateMember(w, r, p, seg[1])
 	case sub == "merge_requests" && r.Method == http.MethodGet:
-		w.Header().Set("X-Total", strconv.Itoa(p.OpenMRs))
-		writeJSON(w, http.StatusOK, []any{})
+		s.mergeRequestsAPI(w, r, p)
 	default:
 		notFound(w, "")
 	}
@@ -252,22 +231,7 @@ func (s *Server) variablesAPI(w http.ResponseWriter, r *http.Request, p *Project
 		p.Variables = append(p.Variables, variableFrom(key, sc, body, boolean(body, "masked_and_hidden")))
 		writeJSON(w, http.StatusCreated, map[string]any{"key": key})
 	case len(seg) == 2 && r.Method == http.MethodPut:
-		s.count(r, "variable")
-		body := decode(r)
-		key := unescape(seg[1])
-		sc := r.URL.Query().Get("filter[environment_scope]")
-		if sc == "" {
-			sc = "*"
-		}
-		for i, v := range p.Variables {
-			if v.Key == key && v.EnvironmentScope == sc {
-				nv := variableFrom(key, sc, body, v.Hidden)
-				p.Variables[i] = nv
-				writeJSON(w, http.StatusOK, map[string]any{"key": key})
-				return
-			}
-		}
-		notFound(w, "Variable")
+		s.updateVariable(w, r, p, seg[1])
 	default:
 		notFound(w, "")
 	}
@@ -368,6 +332,7 @@ func (s *Server) schedulesAPI(w http.ResponseWriter, r *http.Request, p *Project
 		}
 		sc := gitlab.Schedule{ID: s.id(), Description: str(body, "description"), Ref: ref, Cron: str(body, "cron"),
 			CronTimezone: str(body, "cron_timezone"), Active: boolean(body, "active")}
+		sc.Inputs = scheduleInputs(body, nil)
 		p.Schedules = append(p.Schedules, sc)
 		writeJSON(w, http.StatusCreated, sc)
 	case len(seg) == 2 && r.Method == http.MethodGet:
@@ -391,6 +356,7 @@ func (s *Server) schedulesAPI(w http.ResponseWriter, r *http.Request, p *Project
 		body := decode(r)
 		p.Schedules[i].CronTimezone = str(body, "cron_timezone")
 		p.Schedules[i].Active = boolean(body, "active")
+		p.Schedules[i].Inputs = scheduleInputs(body, p.Schedules[i].Inputs)
 		writeJSON(w, http.StatusOK, p.Schedules[i])
 
 	default:
@@ -468,6 +434,125 @@ func (s *Server) deployKeysAPI(w http.ResponseWriter, r *http.Request, p *Projec
 		s.keys = append(s.keys, k)
 		p.DeployKeys = append(p.DeployKeys, k.ID)
 		writeJSON(w, http.StatusCreated, k)
+	default:
+		notFound(w, "")
+	}
+}
+
+func scheduleInputs(body map[string]any, existing []gitlab.ScheduleInput) []gitlab.ScheduleInput {
+	for _, raw := range arrayOf(body["inputs"]) {
+		input, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := str(input, "name")
+		i := slices.IndexFunc(existing, func(v gitlab.ScheduleInput) bool { return v.Name == name })
+		if boolean(input, "destroy") {
+			if i >= 0 {
+				existing = slices.Delete(existing, i, i+1)
+			}
+			continue
+		}
+		value, _ := json.Marshal(input["value"])
+		v := gitlab.ScheduleInput{Name: name, Value: value}
+		if i >= 0 {
+			existing[i] = v
+		} else {
+			existing = append(existing, v)
+		}
+	}
+	return existing
+}
+func arrayOf(value any) []any { out, _ := value.([]any); return out }
+
+func (s *Server) mergeRequestsAPI(w http.ResponseWriter, r *http.Request, p *Project) {
+
+	n := p.OpenMRs
+	if branch := r.URL.Query().Get("source_branch"); branch != "" && p.OpenMRBranches != nil {
+		n = 0
+		for _, name := range p.OpenMRBranches {
+			if name == branch {
+				n++
+			}
+		}
+	}
+	w.Header().Set("X-Total", strconv.Itoa(n))
+	count := n
+	if limit, err := strconv.Atoi(r.URL.Query().Get("per_page")); err == nil && count > limit {
+		count = limit
+	}
+	out := make([]map[string]any, count)
+	for i := range out {
+		out[i] = map[string]any{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) getMember(w http.ResponseWriter, p *Project, idText string) {
+
+	id, _ := strconv.Atoi(idText)
+	for _, member := range p.Members {
+		if member.ID == id {
+			writeJSON(w, http.StatusOK, member)
+			return
+		}
+	}
+	notFound(w, "Member")
+}
+
+func (s *Server) postProtectedTag(w http.ResponseWriter, r *http.Request, p *Project) {
+
+	s.count(r, "protected_tags")
+	body := decode(r)
+	name := str(body, "name")
+	if slices.ContainsFunc(p.ProtectedTags, func(t gitlab.ProtectedTag) bool { return t.Name == name }) {
+		writeJSON(w, http.StatusConflict, map[string]any{"message": "Protected tag '" + name + "' already exists"})
+		return
+	}
+	t := gitlab.ProtectedTag{Name: name, CreateAccessLevels: []gitlab.AccessLevel{{AccessLevel: levelOr(body, "create_access_level", 40)}}}
+	p.ProtectedTags = append(p.ProtectedTags, t)
+	writeJSON(w, http.StatusCreated, t)
+}
+
+func (s *Server) updateVariable(w http.ResponseWriter, r *http.Request, p *Project, keyText string) {
+	s.count(r, "variable")
+
+	body := decode(r)
+	key := unescape(keyText)
+	sc := r.URL.Query().Get("filter[environment_scope]")
+	if sc == "" {
+		sc = "*"
+	}
+	for i, v := range p.Variables {
+		if v.Key == key && v.EnvironmentScope == sc {
+			nv := variableFrom(key, sc, body, v.Hidden)
+			if _, ok := body["description"]; !ok {
+				nv.Description = v.Description
+			}
+			p.Variables[i] = nv
+			writeJSON(w, http.StatusOK, map[string]any{"key": key})
+			return
+		}
+	}
+	notFound(w, "Variable")
+}
+
+func (s *Server) repositoryAPI(w http.ResponseWriter, p *Project, seg []string) {
+	switch seg[1] {
+	case "branches", "tags":
+		kind := map[string]string{"branches": "refs/heads/", "tags": "refs/tags/"}[seg[1]]
+		if s.Ref(p, kind+unescape(seg[2])) == "" {
+			notFound(w, "Branch")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"name": unescape(seg[2])})
+	case "commits":
+		ref := unescape(seg[2])
+		if _, err := s.git(p, "cat-file", "-e", ref+"^{commit}"); err != nil {
+			notFound(w, "Commit")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": ref})
 	default:
 		notFound(w, "")
 	}

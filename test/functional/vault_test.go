@@ -381,3 +381,23 @@ func TestVaultRegion_Adopt(t *testing.T) {
 	}
 	r.ok(t, "vault", "region", "adopt", "--verify", "reg")
 }
+
+func TestVaultRegion_AdoptMissingReplacement(t *testing.T) {
+	ca := selfSignedCA(t, "LCM")
+	s := vaulttest.New(t, vaulttest.WithPKIMount("installer", ca))
+	s.Put("", "secret_v2", "lcm/secrets/accounts", map[string]any{})
+	s.Put("", "secret_v2", "lcm/reg/passwords_yml", map[string]any{"adminui_nexus_password": "old"})
+	s.Put("", "secret_v2", "lcm/reg/ssl_certificates", map[string]any{})
+	r := vaultRunner(s, "VAULT_TOKEN="+s.RootToken, "VAULT_KV_PREFIX=lcm")
+	for _, args := range [][]string{{"vault", "region", "adopt", "reg"}, {"vault", "region", "adopt", "--verify", "reg"}} {
+		res := r.run(t, args...)
+		if res.code != 3 {
+			t.Errorf("incomplete adoption exit = %d, want 3; stderr %s", res.code, res.stderr)
+		}
+	}
+	var got map[string]any
+	r.json(t, &got, "vault", "kv", "get", "reg/passwords_yml")
+	if got["adminui_nexus_password"] != "old" {
+		t.Error("missing account replaced existing password")
+	}
+}

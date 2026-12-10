@@ -85,21 +85,21 @@ var skipped = map[string]string{ //nolint:gosec // G101: endpoint names and reas
 // source-only machinery.
 var dropped = map[string][]string{
 	// Reverse sides of relations the other model carries.
-	"circuits/circuits":        {"assignments"},
-	"circuits/providers":       {"accounts"},
-	"dcim/module-bays":         {"installed_module"},
-	"dcim/rack-reservations":   {"user"},
-	"extras/journal-entries":   {"created_by"},
-	"extras/saved-filters":     {"user"},
-	"extras/config-contexts":   {"data_source", "data_file", "auto_sync_enabled"},
-	"extras/config-templates":  {"data_source", "data_file", "auto_sync_enabled"},
-	"extras/export-templates":  {"data_source", "data_file", "auto_sync_enabled"},
-	"extras/image-attachments": {"image"},
+	"circuits/circuits":       {"assignments"},
+	"circuits/providers":      {"accounts"},
+	"dcim/module-bays":        {"installed_module"},
+	"dcim/rack-reservations":  {"user"},
+	"extras/journal-entries":  {"created_by"},
+	"extras/saved-filters":    {"user"},
+	"extras/config-contexts":  {"data_source", "data_file", "auto_sync_enabled"},
+	"extras/config-templates": {"data_source", "data_file", "auto_sync_enabled"},
+	"extras/export-templates": {"data_source", "data_file", "auto_sync_enabled"},
 }
 
 // files are fields NetBox stores as an uploaded file and returns as its URL.
 var files = map[string][]string{
-	"dcim/device-types": {"front_image", "rear_image"},
+	"extras/image-attachments": {"image"},
+	"dcim/device-types":        {"front_image", "rear_image"},
 }
 
 // refFixes are references the OpenAPI document types as plain integers.

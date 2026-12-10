@@ -162,3 +162,33 @@ func TestUnmatchedSourceIsPartial(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestVerifyChecksMediaContent(t *testing.T) {
+	for _, mode := range []string{"changed", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.3.5")
+			for _, s := range []*netboxtest.Server{src, dst} {
+				m := s.Add("dcim/manufacturers", netbox.Object{"name": "Example", "slug": "example"})
+				s.Add("dcim/device-types", netbox.Object{"model": "Router", "slug": "router", "manufacturer": netboxtest.Ref(m), "front_image": s.URL + "/media/front.png"})
+			}
+			src.AddFile("/media/front.png", []byte("source"))
+			if mode == "changed" {
+				dst.AddFile("/media/front.png", []byte("destination"))
+			}
+			rows, err := run(t, src, dst, migrateOptions{verify: true})
+			if err == nil || len(rows) != 1 {
+				t.Fatalf("rows %v, error %v", rows, err)
+			}
+			want := string(netbox.ActionUpdate)
+			if mode == "unreadable" {
+				want = string(netbox.ActionUnchecked)
+			}
+			if rows[0]["Action"] != want {
+				t.Fatalf("row %v", rows[0])
+			}
+			if dst.Requests[http.MethodPost]+dst.Requests[http.MethodPatch] != 0 {
+				t.Fatal("verify wrote")
+			}
+		})
+	}
+}

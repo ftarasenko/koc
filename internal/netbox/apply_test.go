@@ -365,9 +365,7 @@ func TestApplyRackReservationGetsTokenUser(t *testing.T) {
 	}
 }
 
-// A cluster moved into a group on the source after an earlier run keeps its
-// destination copy: it matches by name, as nothing else claims that copy.
-func TestApplyMatchesWhenOptionalKeyFieldChanged(t *testing.T) {
+func TestApplyPreservesOtherClusterScope(t *testing.T) {
 	src, dst, sc, dc := pair(t)
 	ct := src.Add("virtualization/cluster-types", O{"name": "openstack", "slug": "openstack"})
 	cl := src.Add("virtualization/clusters", O{"name": "region-a", "type": ref(ct), "status": choice("active")})
@@ -381,7 +379,7 @@ func TestApplyMatchesWhenOptionalKeyFieldChanged(t *testing.T) {
 
 	p := planAfter(t, sc, dc)
 	for _, c := range p.Changes {
-		if c.Endpoint == "virtualization/clusters" && (c.Action != netbox.ActionUpdate || !strings.Contains(c.Detail, "group")) {
+		if c.Endpoint == "virtualization/clusters" && c.Action != netbox.ActionCreate {
 			t.Errorf("plan: %s %s %s", c.Object, c.Action, c.Detail)
 		}
 	}
@@ -391,7 +389,7 @@ func TestApplyMatchesWhenOptionalKeyFieldChanged(t *testing.T) {
 		}
 	}
 	requireConverged(t, sc, dc)
-	if after := len(dst.Objects("virtualization/clusters")); after != before {
+	if after := len(dst.Objects("virtualization/clusters")); after != before+1 {
 		t.Errorf("clusters on the destination: %d, before the change %d", after, before)
 	}
 }
@@ -465,14 +463,14 @@ func TestModuleBayDecisionsMatchPreview(t *testing.T) {
 						if mode != "moved between modules" && c.Action != netbox.ActionAmbiguous {
 							t.Errorf("%s: %+v", mode, c)
 						}
-						if mode == "moved between modules" && c.Action != netbox.ActionUpdate && c.Action != netbox.ActionUpdated {
+						if mode == "moved between modules" && c.Action != netbox.ActionCreate && c.Action != netbox.ActionCreated {
 							t.Errorf("move: %+v", c)
 						}
 					}
 				}
 			}
-			if mode == "moved between modules" && len(dst.Objects("dcim/module-bays")) != 3 {
-				t.Fatal("moved bay duplicated")
+			if mode == "moved between modules" && len(dst.Objects("dcim/module-bays")) != 4 {
+				t.Fatal("bay in the other module was adopted")
 			}
 		})
 	}
@@ -540,5 +538,49 @@ func TestCancellationDuringFinalWritePropagates(t *testing.T) {
 	_, err = netbox.Apply(ctx, reg, c, c, "4.3.5", "4.6.0", netbox.Snapshot{"extras/config-contexts": {O{"id": json.Number("2"), "name": "context", "data": map[string]any{"v": "new"}}}}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("final-write cancellation = %v", err)
+	}
+}
+
+func TestApplyReplacesChangedMediaContent(t *testing.T) {
+	for _, ep := range []string{"dcim/device-types", "extras/image-attachments"} {
+		t.Run(ep, func(t *testing.T) {
+			src, dst, sc, dc := pair(t)
+			u := src.URL + "/media/content.png"
+			src.AddFile("/media/content.png", []byte("old"))
+			if ep == "dcim/device-types" {
+				src.Objects(ep)[0]["front_image"] = u
+			} else {
+				site := src.Objects("dcim/sites")[0]
+				src.Add(ep, O{"name": "photo", "object_type": "dcim.site", "object_id": site["id"], "image": u})
+			}
+			apply(t, sc, dc)
+			src.AddFile("/media/content.png", []byte("new"))
+			p := planAfter(t, sc, dc)
+			found := false
+			for _, c := range p.Changes {
+				if c.Endpoint == ep && c.Action == netbox.ActionUpdate {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("changed media not planned")
+			}
+			apply(t, sc, dc)
+			requireConverged(t, sc, dc)
+			field := "image"
+			if ep == "dcim/device-types" {
+				field = "front_image"
+			}
+			for _, obj := range dst.Objects(ep) {
+				if ep != "extras/image-attachments" || obj["name"] == "photo" {
+					u, _ = obj[field].(string)
+					break
+				}
+			}
+			data, err := dc.Download(context.Background(), u)
+			if err != nil || string(data) != "new" {
+				t.Fatalf("content %q: %v", data, err)
+			}
+		})
 	}
 }

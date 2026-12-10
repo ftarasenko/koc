@@ -2,6 +2,7 @@ package netboxtest_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ftarasenko/koc/internal/netbox/netboxtest"
@@ -11,6 +12,7 @@ import (
 func TestContract(t *testing.T) {
 	fake := netboxtest.New(t, "4.3.5")
 	c := testcontract.New(t, "NETBOXTEST", fake.URL, fake.Token, "Authorization", "Token ")
+	setContractScheme(c)
 	name := testcontract.Name()
 	data := map[string]any{"id": "literal", "url": "https://example.com/api/dcim/sites/42/", "value": "literal", "order": []any{"b", "a"}}
 	context := c.Create(t, "/api/extras/config-contexts/", map[string]any{"name": name, "data": data, "weight": 100, "is_active": false}, 204)
@@ -39,5 +41,21 @@ func TestContract(t *testing.T) {
 	changed := c.Request(t, "PATCH", sitePath, map[string]any{"description": "updated"}, 200)
 	if changed["description"] != "updated" {
 		t.Fatal("patch was not persisted")
+	}
+}
+
+func setContractScheme(c *testcontract.Client) {
+	if strings.HasPrefix(c.Token, "nbt_") {
+		c.Scheme = "Bearer "
+	}
+}
+
+func TestContractUsesResolvedV2Token(t *testing.T) {
+	t.Setenv("NETBOXTEST_URL", "https://example.com")
+	t.Setenv("NETBOXTEST_TOKEN", "nbt_test")
+	c := testcontract.New(t, "NETBOXTEST", "https://fake.example.com", "legacy", "Authorization", "Token ")
+	setContractScheme(c)
+	if c.Scheme != "Bearer " {
+		t.Fatalf("scheme = %q", c.Scheme)
 	}
 }

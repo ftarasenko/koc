@@ -134,7 +134,7 @@ func (s copySession) copyOne(ctx context.Context, rel string) ([]any, bool, erro
 	// The source is read even for --dry-run: it makes the reported key count
 	// real and proves read access before anybody trusts the preview.
 	data, err := s.src.ReadKVDataAt(ctx, s.srcMount, from, s.opts.srcVersion)
-	if sourceDeleted(rel, err) {
+	if sourceDeleted(err) {
 		return []any{from, to, 0, statusDeleted}, true, nil
 	}
 	if err != nil {
@@ -159,7 +159,7 @@ func (s copySession) verify(ctx context.Context, o *output.Options, rels []strin
 		}
 		from, to := joinPath(s.opts.srcPath, rel), joinPath(s.opts.dstPath, rel)
 		want, err := s.src.ReadKVDataAt(ctx, s.srcMount, from, s.opts.srcVersion)
-		deleted := sourceDeleted(rel, err)
+		deleted := sourceDeleted(err)
 		if err != nil && !deleted {
 			return fmt.Errorf("reading source %q: %w", from, err)
 		}
@@ -188,10 +188,8 @@ func (s copySession) verify(ctx context.Context, o *output.Options, rels []strin
 	return fmt.Errorf("%d secret(s) differ from the source: %w", len(rows), &outcome.PartialError{Count: len(rows)})
 }
 
-// sourceDeleted: a secret the listing returned but whose latest version is
-// deleted or destroyed has no current data, so there is nothing to copy.
-func sourceDeleted(rel string, err error) bool {
-	return rel != "" && errors.Is(err, vault.ErrNotFound)
+func sourceDeleted(err error) bool {
+	return errors.Is(err, vault.ErrDeleted)
 }
 
 func differingKeys(want, have map[string]any) []string {

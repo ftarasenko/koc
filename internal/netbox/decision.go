@@ -53,16 +53,16 @@ func (x *modelMatcher) decide(o Object, fields []Field) decision {
 		return d
 	}
 	matches := x.byKey[k]
-	if len(matches) == 0 {
-		if match := p.looseMatch(m, o, x.destination, x.sourceKeys, x.taken); match != nil {
-			matches = []Object{match}
-		}
-	}
+
 	switch len(matches) {
 	case 0:
 		d.Action = ActionCreate
 	case 1:
 		d.Destination = matches[0]
+		if detail := uncheckedMedia(fields, o, matches[0]); detail != "" {
+			d.Action, d.Detail = ActionUnchecked, detail
+			return d
+		}
 		x.taken[idString(matches[0]["id"])] = true
 		if fields := p.diff(fields, o, matches[0]); len(fields) > 0 {
 			d.Action, d.Detail = ActionUpdate, strings.Join(fields, ", ")

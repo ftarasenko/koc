@@ -1,6 +1,7 @@
 package vaultcli
 
 import (
+	"bytes"
 	"context"
 	"crypto/rsa"
 	"encoding/json"
@@ -116,8 +117,13 @@ func (rep *importReport) addCase(byPath map[string]*importSecret, tc junitCase, 
 		return err
 	}
 	var data map[string]any
-	if err := json.Unmarshal(plaintext, &data); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(plaintext))
+	decoder.UseNumber()
+	if err := decoder.Decode(&data); err != nil {
 		return fmt.Errorf("%s: the payload is not a JSON secret: %w", tc.Name, err)
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s: payload has trailing JSON data", tc.Name)
 	}
 	if _, dup := byPath[tc.Name]; dup {
 		return fmt.Errorf("%s: appears twice in the report", tc.Name)

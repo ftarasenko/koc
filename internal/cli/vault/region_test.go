@@ -134,8 +134,8 @@ func TestRegionAdopt_DryRunWritesNothing(t *testing.T) {
 
 func TestRegionAdopt_AppliesThenVerifies(t *testing.T) {
 	_, c := adoptFixture(t)
-	if _, err := runAdopt(t, c, adoptOpts()); err != nil {
-		t.Fatal(err)
+	if _, err := runAdopt(t, c, adoptOpts()); !errors.Is(err, outcome.ErrPartial) {
+		t.Fatalf("missing replacement: %v", err)
 	}
 	pw, _ := c.ReadKVData(t.Context(), "lcm/region1/passwords_yml")
 	if pw["adminui_nexus_password"] != "nexus-new" || pw["adminui_gitlab_password"] != "gl-new" ||

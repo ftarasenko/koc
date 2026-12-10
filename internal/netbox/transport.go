@@ -12,7 +12,6 @@ import (
 // Transport policy mirrors internal/auth, vault, kube, s3 and gitlab (an import cycle prevents
 // sharing it); keep the copies in sync.
 const (
-	defaultTimeout        = 60 * time.Second
 	responseHeaderTimeout = 60 * time.Second
 	maxRedirects          = 5
 )

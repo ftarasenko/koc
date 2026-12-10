@@ -35,6 +35,7 @@ var ErrNotFound = errors.New("not found")
 type NotFoundError struct {
 	Method, Path string
 	Reason       string
+	Deleted      bool
 }
 
 func (e *NotFoundError) Error() string {
@@ -44,8 +45,10 @@ func (e *NotFoundError) Error() string {
 	return fmt.Sprintf("vault %s %s: %s: %s", e.Method, e.Path, ErrNotFound, e.Reason)
 }
 
-// Is makes a NotFoundError match ErrNotFound.
-func (e *NotFoundError) Is(target error) bool { return target == ErrNotFound }
+// Is matches ErrNotFound and, for deleted or destroyed versions, ErrDeleted.
+func (e *NotFoundError) Is(target error) bool {
+	return target == ErrNotFound || (target == ErrDeleted && e.Deleted)
+}
 
 // NotFoundReason returns why err is a Vault 404, or "" when it is not one or
 // the server gave no reason (a plain missing secret).
@@ -184,25 +187,43 @@ func (c *Client) ReadKVData(ctx context.Context, path string) (map[string]any, e
 	return c.ReadKVDataAt(ctx, c.cfg.KVMount, path, 0)
 }
 
-// ReadKVDataAt reads a KV v2 secret from an explicit mount. version 0 reads the
-// latest version.
-func (c *Client) ReadKVDataAt(ctx context.Context, mount, path string, version int) (map[string]any, error) {
+// KVSecret contains a KV v2 value and the version returned by the same read.
+type KVSecret struct {
+	Data     map[string]any `json:"data"`
+	Metadata struct {
+		Version int `json:"version"`
+	} `json:"metadata"`
+}
+
+// ErrDeleted identifies a deleted or destroyed KV version.
+var ErrDeleted = errors.New("deleted KV version")
+
+// ErrCASConflict means a conditional write found a different current version.
+var ErrCASConflict = errors.New("KV version changed")
+
+// ReadKVSecretAt reads data and its version atomically from a KV v2 mount.
+func (c *Client) ReadKVSecretAt(ctx context.Context, mount, path string, version int) (KVSecret, error) {
 	full := kvPath(mount, "data", path)
 	if version > 0 {
 		full += "?version=" + url.QueryEscape(fmt.Sprint(version))
 	}
 	var resp struct {
-		Data struct {
-			Data map[string]any `json:"data"`
-		} `json:"data"`
+		Data KVSecret `json:"data"`
 	}
 	if err := c.do(ctx, http.MethodGet, full, nil, &resp); err != nil {
-		return nil, err
+		return KVSecret{}, err
 	}
 	if resp.Data.Data == nil {
-		return nil, fmt.Errorf("vault: secret %q has no data", path)
+		return KVSecret{}, fmt.Errorf("vault: secret %q has no data", path)
 	}
-	return resp.Data.Data, nil
+	return resp.Data, nil
+}
+
+// ReadKVDataAt reads a KV v2 secret from an explicit mount. version 0 reads the
+// latest version.
+func (c *Client) ReadKVDataAt(ctx context.Context, mount, path string, version int) (map[string]any, error) {
+	secret, err := c.ReadKVSecretAt(ctx, mount, path, version)
+	return secret.Data, err
 }
 
 // WriteKVData creates or updates a KV v2 secret (writing a new version). Only
@@ -210,6 +231,18 @@ func (c *Client) ReadKVDataAt(ctx context.Context, mount, path string, version i
 // touched.
 func (c *Client) WriteKVData(ctx context.Context, mount, path string, data map[string]any) error {
 	body, err := json.Marshal(map[string]any{"data": data})
+	if err != nil {
+		return fmt.Errorf("encoding secret %q: %w", path, err)
+	}
+	return c.do(ctx, http.MethodPost, kvPath(mount, "data", path), body, nil)
+}
+
+// WriteKVDataCAS writes only if the current version still matches version.
+func (c *Client) WriteKVDataCAS(ctx context.Context, mount, path string, data map[string]any, version int) error {
+	if version < 1 {
+		return fmt.Errorf("vault: secret %q has no version for conditional write", path)
+	}
+	body, err := json.Marshal(map[string]any{"data": data, "options": map[string]int{"cas": version}})
 	if err != nil {
 		return fmt.Errorf("encoding secret %q: %w", path, err)
 	}
@@ -452,14 +485,31 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 	}
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusNotFound {
-		return &NotFoundError{Method: method, Path: path, Reason: notFoundDetail(payload)}
+		var missing struct {
+			Data struct {
+				Metadata struct {
+					DeletionTime string `json:"deletion_time"`
+					Destroyed    bool   `json:"destroyed"`
+				} `json:"metadata"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(payload, &missing)
+		return &NotFoundError{Method: method, Path: path, Reason: notFoundDetail(payload), Deleted: missing.Data.Metadata.DeletionTime != "" || missing.Data.Metadata.Destroyed}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusBadRequest && vaultError(payload) == "check-and-set parameter did not match the current version" {
+			return fmt.Errorf("vault %s %s: %w", method, path, ErrCASConflict)
+		}
 		return fmt.Errorf("vault %s %s: %s: %s", method, path, resp.Status, vaultError(payload))
 	}
 	if out != nil {
-		if err := json.Unmarshal(payload, out); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.UseNumber()
+		if err := decoder.Decode(out); err != nil {
 			return fmt.Errorf("decoding vault response: %w", err)
+		}
+		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			return errors.New("decoding vault response: trailing JSON data")
 		}
 	}
 	return nil

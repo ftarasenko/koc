@@ -17,6 +17,7 @@ type Action string
 
 // Actions of a plan.
 const (
+	ActionUnchecked Action = "unchecked"
 	ActionCreate    Action = "create"
 	ActionUpdate    Action = "update"
 	ActionSame      Action = "up to date"
@@ -174,41 +175,6 @@ func (x *index) ref(ep, id string) string {
 	k, _ := x.key(m, o)
 	x.memo[memo] = k
 	return k
-}
-
-// looseMatch finds the one destination object that o matches on m's required
-// key fields alone, when an optional key field (a cluster's group, a device's
-// tenant) changed on the source after an earlier run. Only objects no source
-// object claims by its full key, and not yet taken, are candidates.
-func (p *planner) looseMatch(m *Model, o Object, dst []Object, srcKeys, taken map[string]bool) Object {
-	var required []string
-	for _, k := range m.Key {
-		if strings.HasPrefix(k, "!") {
-			required = append(required, k)
-		}
-	}
-	if len(required) == len(m.Key) || len(required) == 0 {
-		return nil
-	}
-	lm := *m
-	lm.Key = required
-	want, ok := p.src.key(&lm, o)
-	if !ok {
-		return nil
-	}
-	var found Object
-	for _, d := range dst {
-		if full, ok := p.dst.key(m, d); ok && srcKeys[full] || taken[idString(d["id"])] {
-			continue
-		}
-		if k, ok := p.dst.key(&lm, d); ok && k == want {
-			if found != nil {
-				return nil
-			}
-			found = d
-		}
-	}
-	return found
 }
 
 // key is m's natural key of o; ok is false when a required part is empty.

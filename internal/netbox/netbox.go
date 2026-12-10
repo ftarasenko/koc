@@ -42,7 +42,7 @@ type Config struct {
 	Token     string
 	CACertPEM []byte
 	Insecure  bool
-	// Timeout caps one request; zero means defaultTimeout, negative disables it.
+	// Timeout caps one request; zero disables the exchange deadline.
 	Timeout time.Duration
 	Debug   bool
 	// MediaDir, when set, is a copy of the instance's media directory that
@@ -81,8 +81,6 @@ func New(cfg Config) (*Client, error) {
 	warnCleartext("the NetBox endpoint", cfg.URL)
 	timeout := cfg.Timeout
 	switch {
-	case timeout == 0:
-		timeout = defaultTimeout
 	case timeout < 0:
 		timeout = 0
 	}
@@ -176,7 +174,7 @@ func (c *Client) once(ctx context.Context, method, path string, payload []byte, 
 	if c.cfg.Debug {
 		fmt.Fprintf(os.Stderr, "netbox: %s %s -> %d\n", method, trimQuery(path), resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	data, err := readBounded(resp.Body, 256<<20)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("reading netbox %s %s: %w", method, trimQuery(path), err)
 	}
@@ -332,6 +330,9 @@ func Read(ctx context.Context, c *Client, reg *Registry) (Snapshot, map[string]i
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading %s: %w", m.Endpoint, err)
 		}
+		for _, o := range objs {
+			c.readObjectMedia(ctx, m, o)
+		}
 		snap[m.Endpoint] = objs
 		counts[m.Endpoint] = len(objs)
 	}
@@ -434,7 +435,7 @@ func (c *Client) Download(ctx context.Context, rawURL string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("downloading %s: HTTP %d", u.Path, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	return readBounded(resp.Body, 256<<20)
 }
 
 // readMedia reads the file at the media URL path p from MediaDir. Everything
@@ -449,5 +450,21 @@ func (c *Client) readMedia(p string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	return root.ReadFile(rel)
+	file, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return readBounded(file, 256<<20)
+}
+
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return data, nil
 }

@@ -2,6 +2,7 @@ package netbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,11 @@ func Apply(ctx context.Context, reg *Registry, srcC, dstC *Client, srcVersion, d
 		a.fields[m.Endpoint] = m.Fields
 	}
 	src = cloneSnapshot(src)
+	for _, m := range reg.Models {
+		for _, o := range src[m.Endpoint] {
+			srcC.readObjectMedia(ctx, m, o)
+		}
+	}
 	for _, r := range rules {
 		a.fields[r.endpoint] = r.fields(a.fields[r.endpoint])
 		for _, o := range src[r.endpoint] {
@@ -93,6 +99,9 @@ func (a *applier) refresh(ctx context.Context, m *Model) error {
 		for _, o := range objs {
 			r.dst(o)
 		}
+	}
+	for _, o := range objs {
+		a.dstC.readObjectMedia(ctx, m, o)
 	}
 	a.dstSnap[m.Endpoint] = objs
 	ids := map[string]Object{}
@@ -347,7 +356,13 @@ func (a *applier) upload(ctx context.Context, m *Model, o, d Object, names []str
 	if len(parts) == 0 {
 		return nil, nil
 	}
-	return a.dstC.UploadFiles(ctx, m.Endpoint, idString(d["id"]), parts)
+	got, err := a.dstC.UploadFiles(ctx, m.Endpoint, idString(d["id"]), parts)
+	if err == nil {
+		for n, file := range parts {
+			got["_koc_media_"+n] = fmt.Sprintf("sha256:%x", sha256.Sum256(file.Data))
+		}
+	}
+	return got, err
 }
 
 // placeholderWithoutPosition reports whether module o sits in a bay with no
@@ -383,7 +398,11 @@ func (a *applier) createImage(ctx context.Context, o, body Object) (Object, erro
 			fields[k] = fmt.Sprint(v)
 		}
 	}
-	return a.dstC.CreateImageAttachment(ctx, fields, path.Base(u), img)
+	got, err := a.dstC.CreateImageAttachment(ctx, fields, path.Base(u), img)
+	if err == nil {
+		got["_koc_media_image"] = fmt.Sprintf("sha256:%x", sha256.Sum256(img))
+	}
+	return got, err
 }
 
 // errLater marks a reference whose target is not on the destination yet; on

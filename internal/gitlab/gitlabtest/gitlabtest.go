@@ -54,19 +54,20 @@ type Server struct {
 
 // Project is a fake project and everything hanging off it.
 type Project struct {
-	ID            int
-	Name, Path    string
-	Namespace     string
-	DefaultBranch string
-	Attrs         map[string]any
-	Variables     []gitlab.Variable
-	Protected     []gitlab.ProtectedBranch
-	ProtectedTags []gitlab.ProtectedTag
-	Schedules     []gitlab.Schedule
-	DeployKeys    []int // IDs into the instance records
-	Hooks         []gitlab.Hook
-	Members       []gitlab.Member
-	OpenMRs       int
+	ID             int
+	Name, Path     string
+	Namespace      string
+	DefaultBranch  string
+	Attrs          map[string]any
+	Variables      []gitlab.Variable
+	Protected      []gitlab.ProtectedBranch
+	ProtectedTags  []gitlab.ProtectedTag
+	Schedules      []gitlab.Schedule
+	DeployKeys     []int // IDs into the instance records
+	Hooks          []gitlab.Hook
+	Members        []gitlab.Member
+	OpenMRs        int
+	OpenMRBranches []string
 	// LFS is the project's LFS store, sha256 hex → content.
 	LFS           map[string][]byte
 	autoProtected bool
@@ -155,7 +156,7 @@ func (s *Server) createProject(namespace, name, path string, attrs map[string]an
 	if _, ok := s.ns[namespace]; !ok {
 		return nil, fmt.Errorf("no namespace %s", namespace)
 	}
-	p := &Project{ID: s.id(), Name: name, Path: path, Namespace: namespace, Attrs: map[string]any{}}
+	p := &Project{ID: s.id(), Name: name, Path: path, Namespace: namespace, Attrs: map[string]any{"visibility": "private"}}
 	for k, v := range attrs {
 		p.Attrs[k] = v
 	}

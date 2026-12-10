@@ -24,7 +24,10 @@ import (
 
 const migrateLong = `Move one project from the source GitLab to the destination GitLab.
 
-Branches and tags are pushed with the ci.skip push option, so no pipeline runs.
+Branches and tags are pushed with ci.skip to suppress branch pipelines. Updates
+to branches with open merge requests are refused because ci.skip does not
+suppress their merge-request pipelines. The destination must not have broader
+visibility than the source.
 Then the project's settings are carried over: CI/CD variables, protected
 branches and tags (role-based rules), pipeline schedules, deploy keys and direct
 members. Running it again only adds what is missing or changed.
@@ -116,15 +119,14 @@ var migrateColumns = []string{"Object", "Name", "Action", "Detail"}
 
 // migration is one run's state: the rows it reports and what it found.
 type migration struct {
-	env     migrateEnv
-	opts    migrateOptions
-	rows    [][]any
-	srcProj *gitlab.Project
-	dstProj *gitlab.Project // nil until it exists
-	// fresh: the destination repository was empty before this run, so its
-	// protection rules can only be the ones GitLab adds on a first push.
-	fresh  bool
-	mirror string
+	env              migrateEnv
+	opts             migrateOptions
+	rows             [][]any
+	srcProj          *gitlab.Project
+	dstProj          *gitlab.Project // nil until it exists
+	fresh            bool
+	priorProtections map[string]bool
+	mirror           string
 	// gaps are the rows of required work left undone, by index.
 	gaps map[int]bool
 }
@@ -226,8 +228,17 @@ func (m *migration) run(ctx context.Context) error {
 		return fmt.Errorf("destination project %s: %w", dstPath, err)
 	}
 
+	if err := m.checkVisibility(); err != nil {
+		return err
+	}
+	if err := m.snapshotProtections(ctx); err != nil {
+		return err
+	}
 	updates, err := m.planRefs(ctx)
 	if err != nil {
+		return err
+	}
+	if err := m.checkMergeRequests(ctx, updates); err != nil {
 		return err
 	}
 	lfs, err := m.planLFS(ctx)
@@ -242,6 +253,9 @@ func (m *migration) run(ctx context.Context) error {
 			return m.planMetadata(ctx)
 		}
 		if err := m.createProject(ctx, ns.ID); err != nil {
+			return err
+		}
+		if err := m.snapshotProtections(ctx); err != nil {
 			return err
 		}
 	}
@@ -363,7 +377,7 @@ func (m *migration) planRefs(ctx context.Context) ([]gitlab.RefUpdate, error) {
 			m.row(kind, name, "kept", "exists only on the destination")
 		}
 	}
-	if conflicts > 0 {
+	if conflicts > 0 && !m.opts.verify {
 		return nil, fmt.Errorf("%d ref(s) conflict with the destination; nothing was written", conflicts)
 	}
 	return updates, nil

@@ -247,3 +247,17 @@ func TestHasKVAndNotFound(t *testing.T) {
 		t.Errorf("read of a missing secret = %v, want ErrNotFound", err)
 	}
 }
+
+func TestReadKVDataRejectsTrailingJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"data":{"k":"v"}}} {"unexpected":true}`))
+	}))
+	defer srv.Close()
+	c, err := New(t.Context(), Config{Addr: srv.URL, Token: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReadKVData(t.Context(), "leaf"); err == nil {
+		t.Fatal("accepted trailing JSON")
+	}
+}

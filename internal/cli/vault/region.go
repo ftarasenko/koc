@@ -129,6 +129,7 @@ type adoptChange struct {
 // adoptPlan is one secret's planned new data and the changes that lead to it.
 type adoptPlan struct {
 	path    string
+	version int
 	data    map[string]any
 	changes []adoptChange
 }
@@ -160,13 +161,17 @@ func runRegionAdopt(ctx context.Context, client *vault.Client, o *output.Options
 	}
 
 	var rows [][]any
+	unresolved := 0
 	for _, p := range []adoptPlan{passwords, certs} {
 		if p.dirty() && !opts.dryRun && !opts.verify {
-			if err := client.WriteKVData(ctx, mount, p.path, p.data); err != nil {
+			if err := client.WriteKVDataCAS(ctx, mount, p.path, p.data, p.version); err != nil {
 				return fmt.Errorf("writing %q: %w", p.path, err)
 			}
 		}
 		for _, c := range p.changes {
+			if c.action == adoptSkip {
+				unresolved++
+			}
 			rows = append(rows, []any{c.secret, c.key, adoptLabel(c.action, opts), c.reason})
 		}
 	}
@@ -178,8 +183,12 @@ func runRegionAdopt(ctx context.Context, client *vault.Client, o *output.Options
 	if err := o.WriteList(w, output.Table{Columns: regionAdoptColumns, Rows: rows}); err != nil {
 		return err
 	}
-	if opts.verify {
-		return fmt.Errorf("%d change(s) still to make in %s: %w", len(rows), opts.regionPath, &outcome.PartialError{Count: len(rows)})
+	if opts.verify || (unresolved > 0 && !opts.dryRun) {
+		remaining := unresolved
+		if opts.verify {
+			remaining = len(rows)
+		}
+		return fmt.Errorf("%d change(s) still to make in %s: %w", remaining, opts.regionPath, &outcome.PartialError{Count: remaining})
 	}
 	return nil
 }
@@ -190,9 +199,11 @@ func planPasswords(ctx context.Context, client *vault.Client, mount string, opts
 		return adoptPlan{}, fmt.Errorf("reading %q: %w", opts.accountsPath, err)
 	}
 	p := adoptPlan{path: joinPath(opts.regionPath, "passwords_yml")}
-	if p.data, err = client.ReadKVDataAt(ctx, mount, p.path, 0); err != nil {
+	secret, err := client.ReadKVSecretAt(ctx, mount, p.path, 0)
+	if err != nil {
 		return adoptPlan{}, fmt.Errorf("reading %q: %w", p.path, err)
 	}
+	p.data, p.version = secret.Data, secret.Metadata.Version
 	for _, m := range adoptPasswords {
 		have, ok := p.data[m.key]
 		if !ok {
@@ -220,9 +231,11 @@ func planCerts(ctx context.Context, client *vault.Client, mount string, opts ado
 		return adoptPlan{}, fmt.Errorf("PKI mount %q: %w", opts.pkiMount, err)
 	}
 	p := adoptPlan{path: joinPath(opts.regionPath, "ssl_certificates")}
-	if p.data, err = client.ReadKVDataAt(ctx, mount, p.path, 0); err != nil {
+	secret, err := client.ReadKVSecretAt(ctx, mount, p.path, 0)
+	if err != nil {
 		return adoptPlan{}, fmt.Errorf("reading %q: %w", p.path, err)
 	}
+	p.data, p.version = secret.Data, secret.Metadata.Version
 	for _, e := range adoptCerts {
 		v, ok := p.data[e.cert]
 		if !ok {

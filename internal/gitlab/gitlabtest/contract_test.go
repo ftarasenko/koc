@@ -11,10 +11,7 @@ import (
 )
 
 func TestContract(t *testing.T) {
-	fake := gitlabtest.New(t, "18.2.8")
-	fake.AddNamespace("contract")
-	fake.AddUser("contract-member", "active")
-	c := testcontract.New(t, "GITLABTEST", fake.URL, fake.Token, "PRIVATE-TOKEN", "")
+	c, fake := newContractClient(t)
 	namespace := os.Getenv("GITLABTEST_NAMESPACE")
 	if namespace == "" {
 		namespace = "contract"
@@ -67,4 +64,32 @@ func TestContract(t *testing.T) {
 		t.Fatal("membership role or expiration contract changed")
 	}
 	c.Request(t, "GET", "/api/v4/projects/2147483647", nil, 404)
+}
+
+func newContractClient(t *testing.T) (*testcontract.Client, *gitlabtest.Server) {
+	t.Helper()
+	if os.Getenv("GITLABTEST_URL") != "" {
+		return testcontract.New(t, "GITLABTEST", "", "", "PRIVATE-TOKEN", ""), nil
+	}
+	fake := gitlabtest.New(t, "18.2.8")
+	fake.AddNamespace("contract")
+	fake.AddUser("contract-member", "active")
+	return testcontract.New(t, "GITLABTEST", fake.URL, fake.Token, "PRIVATE-TOKEN", ""), fake
+}
+
+func TestLiveContractDoesNotRequireGitBackend(t *testing.T) {
+	t.Setenv("GITLABTEST_URL", "https://gitlab.example.com")
+	t.Setenv("GITLABTEST_TOKEN", "live-token")
+	t.Setenv("GIT_EXEC_PATH", t.TempDir())
+	completed := false
+	t.Run("configured live", func(t *testing.T) {
+		c, _ := newContractClient(t)
+		if c.URL != "https://gitlab.example.com" || c.Token != "live-token" {
+			t.Fatal("live configuration ignored")
+		}
+		completed = true
+	})
+	if !completed {
+		t.Fatal("live contract silently skipped without git backend")
+	}
 }

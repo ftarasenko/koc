@@ -350,6 +350,10 @@ func (c *Client) Create(ctx context.Context, endpoint string, body map[string]an
 
 // Update patches the given fields of object id and returns it as stored.
 func (c *Client) Update(ctx context.Context, endpoint, id string, body map[string]any) (Object, error) {
+	body, err := c.attachmentParent(ctx, endpoint, id, body)
+	if err != nil {
+		return nil, err
+	}
 	var out Object
 	if err := c.do(ctx, http.MethodPatch, endpoint+"/"+id+"/", body, &out); err != nil {
 		return nil, err
@@ -370,7 +374,29 @@ func (c *Client) CreateImageAttachment(ctx context.Context, fields map[string]st
 
 // UploadFiles sets file fields of object id, such as a device type's front_image.
 func (c *Client) UploadFiles(ctx context.Context, endpoint, id string, files map[string]File) (Object, error) {
-	return c.form(ctx, http.MethodPatch, endpoint+"/"+id+"/", nil, files)
+	parent, err := c.attachmentParent(ctx, endpoint, id, nil)
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]string{}
+	for k, v := range parent {
+		fields[k] = fmt.Sprint(v)
+	}
+	return c.form(ctx, http.MethodPatch, endpoint+"/"+id+"/", fields, files)
+}
+
+func (c *Client) attachmentParent(ctx context.Context, endpoint, id string, body Object) (Object, error) {
+	if endpoint != "extras/image-attachments" || body["object_type"] != nil && body["object_id"] != nil {
+		return body, nil
+	}
+	// NetBox 4.3 validates attachment parents even on partial updates.
+	var current Object
+	if err := c.do(ctx, http.MethodGet, endpoint+"/"+id+"/", nil, &current); err != nil {
+		return nil, err
+	}
+	fields := Object{"object_type": current["object_type"], "object_id": current["object_id"]}
+	maps.Copy(fields, body)
+	return fields, nil
 }
 
 func (c *Client) form(ctx context.Context, method, apiPath string, fields map[string]string, files map[string]File) (Object, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -103,5 +104,23 @@ func TestEndpointsAndRead(t *testing.T) {
 	}
 	if _, read := snap["users/tokens"]; read {
 		t.Error("tokens were read; they must only be counted")
+	}
+}
+
+func TestAttachmentPartialUpdatesCarryParent(t *testing.T) {
+	s := netboxtest.New(t, "4.3.5")
+	c := client(t, s.URL, s.Token)
+	site := s.Add("dcim/sites", netbox.Object{"name": "example"})
+	a := s.Add("extras/image-attachments", netbox.Object{"name": "photo", "object_type": "dcim.site", "object_id": site["id"], "image": s.URL + "/media/old.png"})
+	id := fmt.Sprint(a["id"])
+	if _, err := c.Update(t.Context(), "extras/image-attachments", id, netbox.Object{"name": "renamed"}); err != nil {
+		t.Errorf("metadata: %v", err)
+	}
+	if _, err := c.UploadFiles(t.Context(), "extras/image-attachments", id, map[string]netbox.File{"image": {Name: "new.png", Data: []byte("new")}}); err != nil {
+		t.Errorf("file: %v", err)
+	}
+	got := s.Objects("extras/image-attachments")[0]
+	if got["name"] != "renamed" || got["object_type"] != "dcim.site" || fmt.Sprint(got["object_id"]) != fmt.Sprint(site["id"]) {
+		t.Errorf("attachment parent or name changed: %v", got)
 	}
 }

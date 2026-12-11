@@ -126,6 +126,10 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, endpoint, id str
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
 		return
 	}
+	if endpoint == "extras/image-attachments" && (body["object_type"] == nil || body["object_id"] == nil) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "attachment parent is required on partial updates"})
+		return
+	}
 	if err := s.apply(endpoint, obj, body); err != nil {
 		writeJSON(w, http.StatusBadRequest, err)
 		return

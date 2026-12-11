@@ -78,7 +78,7 @@ func TestErrors(t *testing.T) {
 		t.Errorf("missing project: %v, want ErrNotFound", err)
 	}
 	err = c.CreateVariable(context.Background(), 1, Variable{Key: "X"}, "v")
-	if !IsStatus(err, http.StatusBadRequest) || !strings.Contains(err.Error(), "has already been taken") {
+	if !IsStatus(err, http.StatusBadRequest) || strings.Contains(err.Error(), "has already been taken") {
 		t.Errorf("duplicate variable: %v", err)
 	}
 }

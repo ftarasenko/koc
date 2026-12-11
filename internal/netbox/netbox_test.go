@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -122,5 +124,48 @@ func TestAttachmentPartialUpdatesCarryParent(t *testing.T) {
 	got := s.Objects("extras/image-attachments")[0]
 	if got["name"] != "renamed" || got["object_type"] != "dcim.site" || fmt.Sprint(got["object_id"]) != fmt.Sprint(site["id"]) {
 		t.Errorf("attachment parent or name changed: %v", got)
+	}
+}
+
+func TestErrorsDoNotDisplayServerSecrets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/media/") {
+			w.Header().Set("Location", "/login/?token=location-secret")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":"server-secret"}`))
+	}))
+	defer srv.Close()
+	c := client(t, srv.URL, "synthetic")
+	_, err := c.Status(context.Background())
+	if err == nil || strings.Contains(err.Error(), "server-secret") {
+		t.Errorf("API error exposes response: %v", err)
+	}
+	_, err = c.Download(context.Background(), srv.URL+"/media/test?token=query-secret")
+	if err == nil || strings.Contains(err.Error(), "location-secret") {
+		t.Errorf("media redirect exposes location: %v", err)
+	}
+	srv.Close()
+	_, err = c.Download(context.Background(), srv.URL+"/media/test?token=query-secret")
+	if err == nil || strings.Contains(err.Error(), "query-secret") {
+		t.Errorf("transport exposes query: %v", err)
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		t.Errorf("transport cause lost: %v", err)
+	}
+}
+
+func TestInvalidRequestDoesNotDisplayQuery(t *testing.T) {
+	c := client(t, "http://127.0.0.1", "synthetic")
+	_, err := c.List(context.Background(), "dcim/sites", "token=query-secret\n")
+	if err == nil || strings.Contains(err.Error(), "query-secret") {
+		t.Fatalf("invalid request exposes query: %v", err)
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		t.Fatalf("request cause lost: %v", err)
 	}
 }

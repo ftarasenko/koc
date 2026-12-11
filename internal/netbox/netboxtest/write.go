@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ftarasenko/koc/internal/netbox"
 )
@@ -117,6 +118,10 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, endpoint, id str
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "No " + endpoint + " matches the given query."})
 		return
 	}
+	if match := r.Header.Get("If-Match"); match != "" && match != fmt.Sprintf(`W/"%v"`, obj["last_updated"]) {
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
 	if s.failing(endpoint) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "injected failure"})
 		return
@@ -134,6 +139,7 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, endpoint, id str
 		writeJSON(w, http.StatusBadRequest, err)
 		return
 	}
+	obj["last_updated"] = time.Now().UTC().Format(time.RFC3339Nano)
 	obj["display"] = display(obj)
 	writeJSON(w, http.StatusOK, obj)
 }

@@ -90,6 +90,7 @@ func (s *Server) lfsBatch(w http.ResponseWriter, r *http.Request, full string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.Requests["LFS "+req.Operation]++
 	p := s.byPath(full)
 	if p == nil {
 		notFound(w, "Project")

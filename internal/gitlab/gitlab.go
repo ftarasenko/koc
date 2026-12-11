@@ -30,7 +30,7 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("gitlab %s %s: %d: %s", e.Method, e.Path, e.Status, e.Message)
+	return fmt.Sprintf("gitlab %s %s: HTTP %d", e.Method, trimQuery(e.Path), e.Status)
 }
 
 // IsStatus reports whether err is an APIError with the given HTTP status.
@@ -148,7 +148,7 @@ func (c *Client) once(ctx context.Context, method, path string, payload []byte) 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.cfg.URL+"/api/v4/"+strings.TrimLeft(path, "/"), r)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, safeError("creating GitLab request", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
@@ -157,7 +157,7 @@ func (c *Client) once(ctx context.Context, method, path string, payload []byte) 
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("gitlab %s %s: %w", method, trimQuery(path), err)
+		return nil, 0, nil, safeError(fmt.Sprintf("gitlab %s %s: request failed", method, trimQuery(path)), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if c.cfg.Debug {
@@ -165,7 +165,7 @@ func (c *Client) once(ctx context.Context, method, path string, payload []byte) 
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("reading gitlab %s %s: %w", method, trimQuery(path), err)
+		return nil, 0, nil, safeError(fmt.Sprintf("reading gitlab %s %s: failed", method, trimQuery(path)), err)
 	}
 	return resp.Header, resp.StatusCode, data, nil
 }

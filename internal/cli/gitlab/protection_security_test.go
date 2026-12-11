@@ -2,7 +2,6 @@ package gitlabcli
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -37,37 +36,34 @@ func TestPushReportsRestoreFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := migration{env: migrateEnv{dst: c, git: gitlab.Git{Bin: bin}}, dstProj: &gitlab.Project{ID: 1, HTTPURLToRepo: s.URL + "/group/repo.git"}, mirror: t.TempDir()}
-	err = m.push(t.Context(), []gitlab.RefUpdate{{Ref: "refs/heads/main", Force: true}})
+	err = m.push(t.Context(), []gitlab.RefUpdate{{Ref: "refs/heads/main", Force: true, ExpectedSHA: "0123456789012345678901234567890123456789"}})
 	if patches != 2 || err == nil || !strings.Contains(err.Error(), "restoring") || !strings.Contains(err.Error(), "allow_force_push=false") {
 		t.Fatalf("patches=%d, error=%v", patches, err)
 	}
 }
 
-func TestReplaceProtectionRestoresPreviousRule(t *testing.T) {
+func TestReplaceProtectionFailureNeverUnprotects(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "server error", true: "cancelled"}[cancelled], func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			posts := 0
-			var restored map[string]any
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost {
+			patches, deletes, posts := 0, 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodDelete:
+					deletes++
+				case http.MethodPost:
 					posts++
-					if posts == 1 {
-						if cancelled {
-							cancel()
-						}
-						http.Error(w, "creation failed", http.StatusInternalServerError)
-						return
-					}
-					if err := json.NewDecoder(r.Body).Decode(&restored); err != nil {
-						t.Error(err)
-					}
+				case http.MethodPatch:
+					patches++
 				}
-				_, _ = w.Write([]byte(`{}`))
+				if cancelled {
+					cancel()
+				}
+				http.Error(w, "update denied", http.StatusBadRequest)
 			}))
-			defer s.Close()
-			c, err := gitlab.New(gitlab.Config{URL: s.URL, Token: "secret"})
+			defer server.Close()
+			c, err := gitlab.New(gitlab.Config{URL: server.URL, Token: "synthetic"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,12 +71,11 @@ func TestReplaceProtectionRestoresPreviousRule(t *testing.T) {
 			old := gitlab.ProtectedBranch{Name: "main", PushAccessLevels: []gitlab.AccessLevel{{AccessLevel: 40}}}
 			want := old
 			want.AllowForcePush = true
-			err = m.protectBranch(ctx, want, old, true)
-			if err == nil {
-				t.Fatal("replacement failure ignored")
+			if err := m.protectBranch(ctx, want, old, true); err == nil {
+				t.Fatal("update failure ignored")
 			}
-			if posts != 2 || restored["push_access_level"] != float64(40) || restored["allow_force_push"] != false {
-				t.Fatalf("previous protection not restored: posts=%d body=%v", posts, restored)
+			if patches != 1 || deletes != 0 || posts != 0 {
+				t.Fatalf("requests: PATCH=%d DELETE=%d POST=%d", patches, deletes, posts)
 			}
 		})
 	}

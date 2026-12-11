@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ftarasenko/koc/internal/gitlab"
 	"github.com/ftarasenko/koc/internal/gitlab/gitlabtest"
+	outcome "github.com/ftarasenko/koc/internal/migration"
 	"github.com/ftarasenko/koc/internal/output"
 )
 
@@ -42,7 +44,6 @@ func seedSource(t *testing.T) (*gitlabtest.Server, *gitlabtest.Project) {
 		{Key: "MASKED", Value: strp("masked-value-123"), VariableType: "env_var", Masked: true, EnvironmentScope: "*"},
 		{Key: "FILEVAR", Value: strp("line1\nline2"), VariableType: "file", EnvironmentScope: "*", Description: strp("a file")},
 		{Key: "SCOPED", Value: strp("prod"), VariableType: "env_var", EnvironmentScope: "production", Protected: true},
-		{Key: "HIDDEN", Value: strp("secret-123456"), VariableType: "env_var", Masked: true, Hidden: true, EnvironmentScope: "*"},
 	}
 	// The source keeps its default-branch rule but tightens merge to Owners.
 	p.Protected[0].MergeAccessLevels = []gitlab.AccessLevel{{AccessLevel: 50}}
@@ -180,7 +181,6 @@ func TestMigrate_NewProject(t *testing.T) {
 	if _, ok := vars["HIDDEN"]; ok {
 		t.Error("a hidden variable was created without its value")
 	}
-	wantAction(t, rows, "variable", "HIDDEN", "not copied")
 
 	// The default-branch rule GitLab made on the first push is replaced by the source's.
 	wantAction(t, rows, "protected branch", "master", "replaced")
@@ -207,7 +207,7 @@ func TestMigrate_NewProject(t *testing.T) {
 	}
 	wantAction(t, rows, "member", "alice", "added")
 	wantAction(t, rows, "member", "bob", "added")
-	wantAction(t, rows, "webhook", "https://hooks.example.com/region-a", "not copied")
+	wantAction(t, rows, "webhook", "#1", "not copied")
 	wantAction(t, rows, "merge requests", "2 open", "not copied")
 	wantAction(t, rows, "check", "project_k/ci@ks2026.1", "warning")
 	if r := find(rows, "check", "127.0.0.1"); r == nil || !strings.Contains(r.Detail, "inventory") {
@@ -281,7 +281,7 @@ func TestMigrate_DivergedBranch(t *testing.T) {
 	wantAction(t, rows, "branch", "master", "conflict")
 	wantAction(t, rows, "branch", "ks2026.2", "kept")
 
-	rows, err = migrate(t, src, dst, migrateOptions{overwrite: []string{"master"}})
+	rows, err = migrate(t, src, dst, migrateOptions{overwrite: []string{"master"}, overwriteVariables: true})
 	if err != nil {
 		t.Fatalf("with --overwrite-branch: %v", err)
 	}
@@ -445,12 +445,12 @@ func TestMigrate_VariableEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantAction(t, rows, "project", "project_k/deployments/region-a", "would update")
-	wantAction(t, rows, "variable", "PLAIN", "kept")
-	wantAction(t, rows, "variable", "FILEVAR", "would update")
+	wantAction(t, rows, "variable", "PLAIN", "not copied")
+	wantAction(t, rows, "variable", "FILEVAR", "not copied")
 
 	before := dst.Requests["PUT variable"]
-	if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
-		t.Fatal(err)
+	if _, err := migrate(t, src, dst, migrateOptions{overwriteVariables: true}); !errors.Is(err, outcome.ErrPartial) {
+		t.Fatalf("expected hidden variable gap: %v", err)
 	}
 	if got := dst.Requests["PUT variable"] - before; got != 1 {
 		t.Errorf("%d variable update(s), want only FILEVAR's", got)

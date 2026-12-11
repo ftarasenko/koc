@@ -2,6 +2,7 @@ package netboxcli
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -226,6 +227,33 @@ func saveSnapshot(dir, version string, snap netbox.Snapshot) error {
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return err
 	}
+	info, err := os.Lstat(base)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("snapshot path must be a directory")
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	handle, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	opened, err := handle.Stat()
+	if err == nil && !os.SameFile(info, opened) {
+		err = fmt.Errorf("snapshot directory changed")
+	}
+	if err == nil {
+		err = handle.Chmod(0o700)
+	}
+	_ = handle.Close()
+	if err != nil {
+		return err
+	}
 	meta := map[string]any{"netbox-version": version}
 	files := map[string]any{"meta.json": meta}
 	for ep, objs := range snap {
@@ -239,11 +267,29 @@ func saveSnapshot(dir, version string, snap netbox.Snapshot) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(base, name), data, 0o600); err != nil {
+		if err := writeSnapshotFile(root, name, data); err != nil {
 			return fmt.Errorf("saving the snapshot: %w", err)
 		}
 	}
 	return nil
+}
+
+func writeSnapshotFile(root *os.Root, name string, data []byte) error {
+	temporary := ".snapshot-" + rand.Text()
+	f, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Remove(temporary) }()
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return root.Rename(temporary, name)
 }
 
 func summaryRows(p *netbox.Plan) [][]any {

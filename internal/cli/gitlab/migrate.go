@@ -30,11 +30,15 @@ suppress their merge-request pipelines. The destination must not have broader
 visibility than the source.
 Then the project's settings are carried over: CI/CD variables, protected
 branches and tags (role-based rules), pipeline schedules, deploy keys and direct
-members. Running it again only adds what is missing or changed.
+members. Running it again fills missing objects. Differing existing variables and member
+access are preserved unless --overwrite-variables or --overwrite-members is set;
+otherwise the run exits 3 to report the remaining work.
 
 A branch that exists on the destination is updated only by fast-forward; a
 diverged branch stops the command before anything is written, unless it is named
-in --overwrite-branch. A tag that differs always stops it.
+in --overwrite-branch. Forced updates use the observed destination commit as a
+lease. All refs are pushed atomically; unsupported servers fail safely. A tag
+that differs always stops it.
 
 Not carried over: merge requests, issues and their history (GitLab's file
 export cannot be imported more than two minor versions later), CI job logs and
@@ -47,7 +51,8 @@ but that is required work: the run exits 3 so it is not mistaken for complete.
 
 --verify checks a finished move: it writes nothing, lists only what the run
 would still change (and conflicts), and exits non-zero if there is any. What is
-never carried over, such as hidden variables, does not count.
+never carried over, such as issue history, does not count. Hidden variable
+values cannot be verified and count as incomplete work (exit 3).
 
 Pipeline schedules are created inactive: their owner becomes the destination
 token's user. Pass --activate-schedules to keep the active ones active.
@@ -60,14 +65,16 @@ const migrateExample = `  export GITLAB_SRC_URL=https://gitlab-old.example.com G
   koc gitlab project migrate --name region-a --namespace project_k/deployments`
 
 type migrateOptions struct {
-	name              string
-	namespace         string
-	dstNamespace      string
-	overwrite         []string
-	dryRun            bool
-	verify            bool
-	activateSchedules bool
-	workDir           string
+	name               string
+	namespace          string
+	dstNamespace       string
+	overwrite          []string
+	overwriteVariables bool
+	overwriteMembers   bool
+	dryRun             bool
+	verify             bool
+	activateSchedules  bool
+	workDir            string
 }
 
 func newProjectMigrateCommand(a *auth.Options, o *output.Options, src, dst *endpointFlags) *cobra.Command {
@@ -101,6 +108,8 @@ func newProjectMigrateCommand(a *auth.Options, o *output.Options, src, dst *endp
 	fl.StringSliceVar(&opts.overwrite, "overwrite-branch", nil,
 		"force-push this branch where it has diverged on the destination (repeatable)")
 	fl.BoolVar(&opts.dryRun, "dry-run", false, "report what would change without writing to the destination")
+	fl.BoolVar(&opts.overwriteVariables, "overwrite-variables", false, "replace differing existing destination variable values and attributes")
+	fl.BoolVar(&opts.overwriteMembers, "overwrite-members", false, "replace differing existing destination member access and expiry")
 	fl.BoolVar(&opts.verify, "verify", false, "write nothing; list what still differs from the source and fail if anything does")
 	fl.BoolVar(&opts.activateSchedules, "activate-schedules", false, "create schedules active when they are active on the source")
 	fl.StringVar(&opts.workDir, "work-dir", "", "directory for the temporary mirror clone (default: system temp)")
@@ -231,6 +240,9 @@ func (m *migration) run(ctx context.Context) error {
 	if err := m.checkVisibility(); err != nil {
 		return err
 	}
+	if m.opts.verify {
+		m.verifyProjectSettings()
+	}
 	if err := m.snapshotProtections(ctx); err != nil {
 		return err
 	}
@@ -352,7 +364,7 @@ func (m *migration) planRefs(ctx context.Context) ([]gitlab.RefUpdate, error) {
 		case have == sha:
 			m.row(kind, name, "up to date", short(sha))
 		case kind == "branch" && overwrite[ref]:
-			updates = append(updates, gitlab.RefUpdate{Ref: ref, Force: true})
+			updates = append(updates, gitlab.RefUpdate{Ref: ref, Force: true, ExpectedSHA: have})
 			m.row(kind, name, m.act("overwrite"), short(have)+" -> "+short(sha)+" (--overwrite-branch)")
 		case kind == "branch":
 			ff, err := m.env.git.IsAncestor(ctx, m.mirror, have, sha)
@@ -568,6 +580,6 @@ func (m *migration) reportNotCopied(ctx context.Context) {
 		m.row("webhook", "", "unchecked", err.Error())
 	}
 	for _, h := range hooks {
-		m.row("webhook", h.URL, "not copied", "points at the source's surroundings; recreate if still wanted")
+		m.row("webhook", fmt.Sprintf("#%d", h.ID), "not copied", "points at the source's surroundings; recreate if still wanted")
 	}
 }

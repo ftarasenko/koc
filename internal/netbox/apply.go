@@ -252,6 +252,9 @@ func (a *applier) pass2(ctx context.Context, m *Model, objs []Object) error {
 		if !ok {
 			continue
 		}
+		if c := a.changes[m.Endpoint+"#"+idString(o["id"])]; c != nil && c.Action == ActionFailed {
+			continue
+		}
 		if d := a.dst.byID[m.Endpoint][id]; d != nil {
 			a.update(ctx, m, a.fields[m.Endpoint], o, d, false)
 		}
@@ -264,6 +267,11 @@ func (a *applier) update(ctx context.Context, m *Model, fields []Field, o, d Obj
 	diff := a.diff(fields, o, d)
 	if len(diff) == 0 {
 		a.record(m, o, ActionSame, "")
+		return
+	}
+	ctx, err := a.dstC.unchangedContext(ctx, m.Endpoint, d)
+	if err != nil {
+		a.record(m, o, ActionFailed, err.Error())
 		return
 	}
 	body, err := a.body(m, o, diff, false, lenient)
@@ -355,6 +363,10 @@ func (a *applier) upload(ctx context.Context, m *Model, o, d Object, names []str
 	}
 	if len(parts) == 0 {
 		return nil, nil
+	}
+	ctx, err := a.dstC.unchangedContext(ctx, m.Endpoint, d)
+	if err != nil {
+		return nil, err
 	}
 	got, err := a.dstC.UploadFiles(ctx, m.Endpoint, idString(d["id"]), parts)
 	if err == nil {

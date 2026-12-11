@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -188,6 +189,63 @@ func TestVerifyChecksMediaContent(t *testing.T) {
 			}
 			if dst.Requests[http.MethodPost]+dst.Requests[http.MethodPatch] != 0 {
 				t.Fatal("verify wrote")
+			}
+		})
+	}
+}
+
+func TestSnapshotTightensExistingPermissions(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "snapshot")
+	if err := os.Mkdir(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(base, "meta.json")
+	if err := os.WriteFile(file, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSnapshot(dir, "4.3.5", nil); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{base: 0o700, file: 0o600} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s mode %o; want %o", p, info.Mode().Perm(), want)
+		}
+	}
+}
+
+func TestSnapshotDoesNotFollowSymlinks(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		t.Run(fmt.Sprint(directory), func(t *testing.T) {
+			dir, outside := t.TempDir(), t.TempDir()
+			target := filepath.Join(outside, "private")
+			if err := os.WriteFile(target, []byte("untouched"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			base := filepath.Join(dir, "snapshot")
+			if directory {
+				if err := os.Symlink(outside, base); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Mkdir(base, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, filepath.Join(base, "meta.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := saveSnapshot(dir, "4.3.5", nil)
+			if directory && err == nil {
+				t.Fatal("accepted symlink snapshot directory")
+			}
+			data, readErr := os.ReadFile(target)
+			if readErr != nil || string(data) != "untouched" {
+				t.Fatalf("external target changed: %q %v", data, readErr)
 			}
 		})
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ftarasenko/koc/internal/netbox"
 )
@@ -71,6 +72,7 @@ func (s *Server) add(endpoint string, obj netbox.Object) netbox.Object {
 	s.nextID[endpoint]++
 	id := s.nextID[endpoint]
 	obj["id"] = json.Number(strconv.Itoa(id))
+	obj["last_updated"] = time.Now().UTC().Format(time.RFC3339Nano)
 	obj["url"] = fmt.Sprintf("%s/api/%s/%d/", s.URL, endpoint, id)
 	if _, ok := obj["display"]; !ok {
 		obj["display"] = display(obj)
@@ -135,6 +137,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
 			return
 		}
+		w.Header().Set("ETag", fmt.Sprintf(`W/"%v"`, o["last_updated"]))
 		writeJSON(w, http.StatusOK, o)
 	case r.Method != http.MethodGet:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "Method not allowed."})

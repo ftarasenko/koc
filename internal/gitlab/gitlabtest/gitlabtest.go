@@ -185,6 +185,14 @@ func (s *Server) createProject(namespace, name, path string, attrs map[string]an
 
 func (s *Server) repoDir(p *Project) string { return filepath.Join(s.root, p.FullPath()+".git") }
 
+// SetAtomicPush controls whether the repository advertises atomic receive support.
+func (s *Server) SetAtomicPush(p *Project, enabled bool) {
+	s.t.Helper()
+	if _, err := s.git(p, "config", "receive.advertiseAtomic", strconv.FormatBool(enabled)); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 // gitCmd is the one place the fake starts git; its arguments come from tests.
 func gitCmd(args ...string) *exec.Cmd {
 	return exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // G204: fixed binary, arguments built by the fake

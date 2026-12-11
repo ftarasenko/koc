@@ -2,6 +2,7 @@ package gitlabtest
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -255,13 +256,10 @@ func variableFrom(key, scope string, body map[string]any, hidden bool) gitlab.Va
 func (s *Server) protectedAPI(w http.ResponseWriter, r *http.Request, p *Project, seg []string) {
 	switch {
 	case len(seg) == 1 && r.Method == http.MethodGet:
-		rules := append([]gitlab.ProtectedBranch(nil), p.Protected...)
-		for i := range rules {
-			if rules[i].UnprotectAccessLevels == nil {
-				rules[i].UnprotectAccessLevels = []gitlab.AccessLevel{{AccessLevel: 40}}
-			}
+		for i := range p.Protected {
+			s.protectionIDs(&p.Protected[i])
 		}
-		page(w, r, rules)
+		page(w, r, p.Protected)
 	case len(seg) == 1 && r.Method == http.MethodPost:
 		s.count(r, "protected_branches")
 		body := decode(r)
@@ -277,6 +275,7 @@ func (s *Server) protectedAPI(w http.ResponseWriter, r *http.Request, p *Project
 			MergeAccessLevels:         []gitlab.AccessLevel{{AccessLevel: levelOr(body, "merge_access_level", 40)}},
 			UnprotectAccessLevels:     []gitlab.AccessLevel{{AccessLevel: levelOr(body, "unprotect_access_level", 40)}},
 		}
+		s.protectionIDs(&b)
 		p.Protected = append(p.Protected, b)
 		writeJSON(w, http.StatusCreated, b)
 	case len(seg) == 2:
@@ -295,7 +294,10 @@ func (s *Server) protectedAPI(w http.ResponseWriter, r *http.Request, p *Project
 			s.count(r, "protected_branch")
 			body := decode(r)
 			if _, ok := body["allow_force_push"]; ok {
-				p.Protected[i].AllowForcePush = boolean(body, "allow_force_push")
+				if err := s.patchProtection(&p.Protected[i], body); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"message": err.Error()})
+					return
+				}
 			}
 			writeJSON(w, http.StatusOK, p.Protected[i])
 		default:
@@ -556,4 +558,65 @@ func (s *Server) repositoryAPI(w http.ResponseWriter, p *Project, seg []string) 
 	default:
 		notFound(w, "")
 	}
+}
+
+func (s *Server) protectionIDs(b *gitlab.ProtectedBranch) {
+	if b.UnprotectAccessLevels == nil {
+		b.UnprotectAccessLevels = []gitlab.AccessLevel{{AccessLevel: 40}}
+	}
+	for _, levels := range [][]gitlab.AccessLevel{b.PushAccessLevels, b.MergeAccessLevels, b.UnprotectAccessLevels} {
+		for i := range levels {
+			if levels[i].ID == 0 {
+				levels[i].ID = s.id()
+			}
+		}
+	}
+}
+func (s *Server) patchProtection(b *gitlab.ProtectedBranch, body map[string]any) error {
+	updated := *b
+	for _, entry := range []struct {
+		name   string
+		levels *[]gitlab.AccessLevel
+	}{
+		{"allowed_to_push", &updated.PushAccessLevels}, {"allowed_to_merge", &updated.MergeAccessLevels}, {"allowed_to_unprotect", &updated.UnprotectAccessLevels},
+	} {
+		if raw, ok := body[entry.name]; ok {
+			levels, err := s.patchAccessLevels(*entry.levels, arrayOf(raw))
+			if err != nil {
+				return err
+			}
+			*entry.levels = levels
+		}
+	}
+	if _, ok := body["allow_force_push"]; ok {
+		updated.AllowForcePush = boolean(body, "allow_force_push")
+	}
+	if _, ok := body["code_owner_approval_required"]; ok {
+		updated.CodeOwnerApprovalRequired = boolean(body, "code_owner_approval_required")
+	}
+	*b = updated
+	return nil
+}
+func (s *Server) patchAccessLevels(existing []gitlab.AccessLevel, changes []any) ([]gitlab.AccessLevel, error) {
+	levels := append([]gitlab.AccessLevel(nil), existing...)
+	for _, raw := range changes {
+		change, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("invalid access entry")
+		}
+		if id := num(change, "id"); id != 0 {
+			i := slices.IndexFunc(levels, func(level gitlab.AccessLevel) bool { return level.ID == id })
+			if i < 0 {
+				return nil, fmt.Errorf("unknown access entry")
+			}
+			if boolean(change, "_destroy") {
+				levels = slices.Delete(levels, i, i+1)
+			} else {
+				levels[i].AccessLevel = num(change, "access_level")
+			}
+		} else {
+			levels = append(levels, gitlab.AccessLevel{ID: s.id(), AccessLevel: num(change, "access_level")})
+		}
+	}
+	return levels, nil
 }

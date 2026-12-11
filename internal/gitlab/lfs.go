@@ -139,25 +139,28 @@ func (c *Client) lfsBatch(ctx context.Context, repoURL, op string, objs []LFSObj
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(repoURL, "/")+"/info/lfs/objects/batch", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, safeError("creating LFS batch request", err)
 	}
 	req.Header.Set("Accept", "application/vnd.git-lfs+json")
 	req.Header.Set("Content-Type", "application/vnd.git-lfs+json")
 	req.Header.Set("Authorization", c.basicAuth())
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("LFS batch %s: %w", op, err)
+		return nil, safeError("LFS batch "+op+": failed", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, safeError("reading LFS batch response: failed", err)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("LFS batch %s: HTTP %d: %s", op, resp.StatusCode, strings.TrimSpace(string(data)))
+		return nil, fmt.Errorf("LFS batch %s: HTTP %d", op, resp.StatusCode)
 	}
 	var out struct {
 		Objects []lfsBatchObject `json:"objects"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("LFS batch %s: %w", op, err)
+		return nil, safeError("LFS batch "+op+": failed", err)
 	}
 	return out.Objects, nil
 }
@@ -172,17 +175,35 @@ func MissingLFS(ctx context.Context, dst *Client, dstRepo string, objs []LFSObje
 	if len(objs) == 0 {
 		return nil, nil
 	}
-	res, err := dst.lfsBatch(ctx, dstRepo, "upload", objs)
+	res, err := dst.lfsBatch(ctx, dstRepo, "download", objs)
 	if err != nil {
 		return nil, err
 	}
-	var out []LFSObject
+	byOID := make(map[string]lfsBatchObject, len(res))
 	for _, o := range res {
-		if o.Error != nil {
-			return nil, fmt.Errorf("LFS object %s: %s", o.OID, o.Error.Message)
+		if _, duplicate := byOID[o.OID]; duplicate {
+			return nil, errors.New("LFS inspection: duplicate object response")
 		}
-		if _, ok := o.Actions["upload"]; ok {
-			out = append(out, o.LFSObject)
+		byOID[o.OID] = o
+	}
+	if len(byOID) != len(objs) {
+		return nil, errors.New("LFS inspection: incomplete object response")
+	}
+	var out []LFSObject
+	for _, want := range objs {
+		o, ok := byOID[want.OID]
+		if !ok || o.Size != want.Size {
+			return nil, errors.New("LFS inspection: mismatched object response")
+		}
+		if o.Error != nil {
+			if o.Error.Code != http.StatusNotFound {
+				return nil, fmt.Errorf("LFS object: server error %d", o.Error.Code)
+			}
+			out = append(out, want)
+			continue
+		}
+		if action, ok := o.Actions["download"]; !ok || action.Href == "" {
+			return nil, errors.New("LFS inspection: missing download action")
 		}
 	}
 	return out, nil
@@ -208,11 +229,11 @@ func CopyLFS(ctx context.Context, src, dst *Client, srcRepo, dstRepo string, obj
 	}
 	for _, d := range down {
 		if d.Error != nil {
-			return fmt.Errorf("source LFS object %s: %s", d.OID, d.Error.Message)
+			return fmt.Errorf("source LFS object: server error %d", d.Error.Code)
 		}
 		u := upByOID[d.OID]
 		if u.Error != nil {
-			return fmt.Errorf("destination LFS object %s: %s", d.OID, u.Error.Message)
+			return fmt.Errorf("destination LFS object: server error %d", u.Error.Code)
 		}
 		if _, ok := u.Actions["upload"]; !ok {
 			continue
@@ -232,13 +253,13 @@ func copyLFSObject(ctx context.Context, src, dst *Client, d, u lfsBatchObject, t
 	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
 	resp, err := src.lfsTransfer(ctx, http.MethodGet, d.Actions["download"], nil, 0)
 	if err != nil {
-		return fmt.Errorf("download: %w", err)
+		return safeError("LFS download: failed", err)
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
-		return fmt.Errorf("download: %w", err)
+		return safeError("LFS download: failed", err)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != d.OID || n != d.Size {
 		return fmt.Errorf("download: got %d bytes with sha256 %s", n, got)
@@ -267,7 +288,7 @@ func copyLFSObject(ctx context.Context, src, dst *Client, d, u lfsBatchObject, t
 func (c *Client) lfsTransfer(ctx context.Context, method string, a lfsAction, body io.Reader, size int64) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, a.Href, body)
 	if err != nil {
-		return nil, err
+		return nil, safeError("creating LFS transfer request", err)
 	}
 	if body != nil {
 		req.ContentLength = size
@@ -284,12 +305,11 @@ func (c *Client) lfsTransfer(ctx context.Context, method string, a lfsAction, bo
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, safeError("LFS transfer: request failed", err)
 	}
 	if resp.StatusCode/100 != 2 {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+		return nil, fmt.Errorf("LFS transfer: HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }

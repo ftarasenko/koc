@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
-	"time"
 
 	"github.com/ftarasenko/koc/internal/gitlab"
 )
@@ -81,13 +81,15 @@ func (m *migration) syncVariable(ctx context.Context, v, existing gitlab.Variabl
 	name := varName(v)
 	switch {
 	case v.Value == nil && exists:
-		m.row("variable", name, "kept", "hidden on the source; the destination value is left as is")
+		m.gap("variable", name, "source value is unreadable; destination left unchanged")
 	case v.Value == nil:
-		m.row("variable", name, "not copied", "hidden: GitLab never returns its value; set it on the destination by hand")
+		m.gap("variable", name, "source value is unreadable; set and verify it manually")
 	case exists && existing.Value == nil:
-		m.row("variable", name, "kept", "hidden on the destination; its value cannot be compared")
+		m.gap("variable", name, "destination value is unreadable; it cannot be verified")
 	case exists && sameVariable(v, existing):
 		m.row("variable", name, "up to date", "")
+	case exists && (m.opts.verify || !m.opts.overwriteVariables):
+		m.gap("variable", name, "destination differs; pass --overwrite-variables to replace it")
 	case exists:
 		if !m.opts.dryRun {
 			if err := m.env.dst.UpdateVariable(ctx, m.dstID(), v, *v.Value); err != nil {
@@ -170,6 +172,10 @@ func (m *migration) protectBranch(ctx context.Context, b, existing gitlab.Protec
 	case exists:
 		if !m.opts.dryRun {
 			if err := m.replaceProtection(ctx, b, existing); err != nil {
+				if errors.Is(err, gitlab.ErrProtectionNotApplied) {
+					m.gap("protected branch", b.Name, err.Error())
+					return nil
+				}
 				return err
 			}
 		}
@@ -186,18 +192,7 @@ func (m *migration) protectBranch(ctx context.Context, b, existing gitlab.Protec
 }
 
 func (m *migration) replaceProtection(ctx context.Context, b, existing gitlab.ProtectedBranch) error {
-	if err := m.env.dst.UnprotectBranch(ctx, m.dstID(), b.Name); err != nil {
-		return err
-	}
-	if err := m.env.dst.ProtectBranch(ctx, m.dstID(), b); err != nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
-		if restoreErr := m.env.dst.ProtectBranch(rctx, m.dstID(), existing); restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("restoring previous protection for %s: %w", b.Name, restoreErr))
-		}
-		return err
-	}
-	return nil
+	return m.env.dst.UpdateProtection(ctx, m.dstID(), b, existing)
 }
 
 func (m *migration) protectedTags(ctx context.Context) error {
@@ -413,6 +408,10 @@ func (m *migration) syncMember(ctx context.Context, src, dst gitlab.Member) erro
 		m.row("member", src.Username, "up to date", "")
 		return nil
 	}
+	if m.opts.verify || !m.opts.overwriteMembers {
+		m.gap("member", src.Username, "destination role or expiration differs; pass --overwrite-members to replace it")
+		return nil
+	}
 	if !m.opts.dryRun {
 		if err := m.env.dst.UpdateMember(ctx, m.dstID(), dst.ID, src.AccessLevel, src.ExpiresAt); err != nil {
 			return fmt.Errorf("member %s: %w", src.Username, err)
@@ -420,4 +419,40 @@ func (m *migration) syncMember(ctx context.Context, src, dst gitlab.Member) erro
 	}
 	m.row("member", src.Username, m.act("update"), fmt.Sprintf("access level %d", src.AccessLevel))
 	return nil
+}
+
+func (m *migration) verifyProjectSettings() {
+	if m.srcProj == nil || m.dstProj == nil {
+		return
+	}
+	for _, name := range projectSettings {
+		want, ok := m.srcProj.Attrs[name]
+		if !ok || want == nil {
+			continue
+		}
+		have := m.dstProj.Attrs[name]
+		if name == "topics" {
+			want = sortedTopics(want)
+			have = sortedTopics(have)
+		}
+		if !reflect.DeepEqual(want, have) {
+			m.gap("project setting", name, "destination differs from source")
+		}
+	}
+}
+
+func sortedTopics(value any) []string {
+	var topics []string
+	switch values := value.(type) {
+	case []string:
+		topics = append(topics, values...)
+	case []any:
+		for _, v := range values {
+			if topic, ok := v.(string); ok {
+				topics = append(topics, topic)
+			}
+		}
+	}
+	slices.Sort(topics)
+	return topics
 }

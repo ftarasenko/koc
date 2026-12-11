@@ -89,7 +89,7 @@ func TestMigrateUpdatesMember(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			src, sp := seedSource(t)
 			dst := seedDestination(t)
-			if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+			if _, err := migrate(t, src, dst, migrateOptions{overwriteMembers: true}); err != nil {
 				t.Fatal(err)
 			}
 			dp := dst.Project("project_k/deployments/region-a")
@@ -98,14 +98,14 @@ func TestMigrateUpdatesMember(t *testing.T) {
 			if _, err := migrate(t, src, dst, migrateOptions{verify: true}); err == nil {
 				t.Fatal("verify accepted different membership")
 			}
-			if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+			if _, err := migrate(t, src, dst, migrateOptions{overwriteMembers: true}); err != nil {
 				t.Fatal(err)
 			}
 			if dp.Members[0].AccessLevel != tc.level || deref(dp.Members[0].ExpiresAt) != deref(tc.expiry) {
 				t.Fatalf("member = %+v", dp.Members[0])
 			}
 			before := writes(dst)
-			if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+			if _, err := migrate(t, src, dst, migrateOptions{overwriteMembers: true}); err != nil {
 				t.Fatal(err)
 			}
 			if writes(dst) != before {

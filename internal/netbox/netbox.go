@@ -33,8 +33,16 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("netbox %s %s: %d: %s", e.Method, e.Path, e.Status, e.Message)
+	return fmt.Sprintf("netbox %s %s: HTTP %d", e.Method, trimQuery(e.Path), e.Status)
 }
+
+type requestError struct {
+	message string
+	cause   error
+}
+
+func (e *requestError) Error() string { return e.message }
+func (e *requestError) Unwrap() error { return e.cause }
 
 // Config holds the connection settings of one NetBox instance.
 type Config struct {
@@ -103,7 +111,7 @@ const maxRetries = 4
 
 // do sends one request to path, relative to /api/. The answer is decoded with
 // json.Number so IDs and decimals survive unchanged.
-func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+func (c *Client) do(ctx context.Context, method, path string, body, out any, responseHeaders ...*http.Header) error {
 	var payload []byte
 	contentType := "application/json"
 	switch b := body.(type) {
@@ -134,6 +142,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if status < 200 || status >= 300 {
 			return &APIError{Method: method, Path: trimQuery(path), Status: status, Message: errorMessage(data)}
 		}
+		if len(responseHeaders) > 0 {
+			*responseHeaders[0] = h
+		}
 		if out == nil || len(data) == 0 {
 			return nil
 		}
@@ -159,7 +170,10 @@ func (c *Client) once(ctx context.Context, method, path string, payload []byte, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.cfg.URL+"/api/"+strings.TrimLeft(path, "/"), r)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, &requestError{message: fmt.Sprintf("netbox %s %s: invalid request URL", method, trimQuery(path)), cause: err}
+	}
+	if etag, ok := ctx.Value(ifMatchKey{}).(string); ok && method == http.MethodPatch {
+		req.Header.Set("If-Match", etag)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", c.authorization())
@@ -168,7 +182,7 @@ func (c *Client) once(ctx context.Context, method, path string, payload []byte, 
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("netbox %s %s: %w", method, trimQuery(path), err)
+		return nil, 0, nil, &requestError{message: fmt.Sprintf("netbox %s %s: request failed", method, trimQuery(path)), cause: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if c.cfg.Debug {
@@ -361,6 +375,25 @@ func (c *Client) Update(ctx context.Context, endpoint, id string, body map[strin
 	return out, nil
 }
 
+type ifMatchKey struct{}
+
+func (c *Client) unchangedContext(ctx context.Context, endpoint string, expected Object) (context.Context, error) {
+	var current Object
+	var headers http.Header
+	if err := c.do(ctx, http.MethodGet, endpoint+"/"+idString(expected["id"])+"/", nil, &current, &headers); err != nil {
+		return nil, err
+	}
+	etag := headers.Get("ETag")
+	if etag == "" {
+		return nil, errors.New("destination does not provide ETag concurrency protection; update refused")
+	}
+	previous, ok := expected["last_updated"].(string)
+	if !ok || previous == "" || previous != current["last_updated"] {
+		return nil, errors.New("destination changed since it was read; update refused")
+	}
+	return context.WithValue(ctx, ifMatchKey{}, etag), nil
+}
+
 // File is an uploaded file's name and content.
 type File struct {
 	Name string
@@ -431,7 +464,7 @@ func (c *Client) form(ctx context.Context, method, apiPath string, fields map[st
 func (c *Client) Download(ctx context.Context, rawURL string) ([]byte, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, &requestError{message: "downloading media: invalid URL", cause: err}
 	}
 	base, _ := url.Parse(c.cfg.URL)
 	if !u.IsAbs() {
@@ -442,7 +475,7 @@ func (c *Client) Download(ctx context.Context, rawURL string) ([]byte, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, &requestError{message: "downloading media: invalid URL", cause: err}
 	}
 	if u.Host == base.Host && u.Scheme == base.Scheme {
 		req.Header.Set("Authorization", c.authorization())
@@ -451,12 +484,11 @@ func (c *Client) Download(ctx context.Context, rawURL string) ([]byte, error) {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s: %w", u.Path, err)
+		return nil, &requestError{message: "downloading media: request failed", cause: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, fmt.Errorf("downloading %s: redirected to %s: NetBox serves media to a signed-in session only, not to an API token; give a copy of its media directory instead",
-			u.Path, resp.Header.Get("Location"))
+		return nil, errors.New("downloading media: redirected; NetBox serves media to a signed-in session only, not to an API token; give a copy of its media directory instead")
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("downloading %s: HTTP %d", u.Path, resp.StatusCode)

@@ -48,6 +48,7 @@ type Variable struct {
 // AccessLevel is one allow-list entry; only role entries (no user, group or deploy key)
 // carry over between instances.
 type AccessLevel struct {
+	ID          int  `json:"id,omitempty"`
 	AccessLevel int  `json:"access_level"`
 	UserID      *int `json:"user_id"`
 	GroupID     *int `json:"group_id"`
@@ -486,4 +487,53 @@ func ProtectionLevels(levels []AccessLevel) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// ErrProtectionNotApplied means GitLab accepted a protection update without applying its settings.
+var ErrProtectionNotApplied = errors.New("GitLab did not apply the requested protection settings; reconcile manually")
+
+// UpdateProtection changes role-based permissions without removing protection.
+func (c *Client) UpdateProtection(ctx context.Context, pid int, want, existing ProtectedBranch) error {
+	if !CanCopyProtection(want) || !CanCopyProtection(existing) {
+		return errors.New("branch protection contains entries requiring manual mapping")
+	}
+	body := map[string]any{"allow_force_push": want.AllowForcePush, "code_owner_approval_required": want.CodeOwnerApprovalRequired}
+	for _, entry := range []struct {
+		name           string
+		want, existing []AccessLevel
+	}{
+		{"allowed_to_push", want.PushAccessLevels, existing.PushAccessLevels},
+		{"allowed_to_merge", want.MergeAccessLevels, existing.MergeAccessLevels},
+		{"allowed_to_unprotect", want.UnprotectAccessLevels, existing.UnprotectAccessLevels},
+	} {
+		if slices.Equal(ProtectionLevels(entry.want), ProtectionLevels(entry.existing)) {
+			continue
+		}
+		changes := make([]map[string]any, 0, len(entry.want)+len(entry.existing))
+		for _, level := range entry.existing {
+			if level.ID <= 0 {
+				return fmt.Errorf("%s is missing access-level record IDs", entry.name)
+			}
+			changes = append(changes, map[string]any{"id": level.ID, "_destroy": true})
+		}
+		for _, level := range entry.want {
+			changes = append(changes, map[string]any{"access_level": level.AccessLevel})
+		}
+		body[entry.name] = changes
+	}
+	path := projectPath(pid, "protected_branches/"+url.PathEscape(want.Name))
+	if _, err := c.do(ctx, http.MethodPatch, path, body, nil); err != nil {
+		return err
+	}
+	var got ProtectedBranch
+	if _, err := c.do(ctx, http.MethodGet, path, nil, &got); err != nil {
+		return err
+	}
+	if !slices.Equal(ProtectionLevels(want.PushAccessLevels), ProtectionLevels(got.PushAccessLevels)) ||
+		!slices.Equal(ProtectionLevels(want.MergeAccessLevels), ProtectionLevels(got.MergeAccessLevels)) ||
+		!slices.Equal(ProtectionLevels(want.UnprotectAccessLevels), ProtectionLevels(got.UnprotectAccessLevels)) ||
+		want.AllowForcePush != got.AllowForcePush || want.CodeOwnerApprovalRequired != got.CodeOwnerApprovalRequired {
+		return ErrProtectionNotApplied
+	}
+	return nil
 }

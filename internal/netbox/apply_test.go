@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -521,7 +523,12 @@ func TestCancellationDuringFinalWritePropagates(t *testing.T) {
 			cancel()
 			return
 		}
-		_, _ = w.Write([]byte(`{"count":1,"next":null,"results":[{"id":1,"name":"context","data":{"v":"old"}}]}`))
+		if strings.HasSuffix(r.URL.Path, "/1/") {
+			w.Header().Set("ETag", `W/"old"`)
+			_, _ = w.Write([]byte(`{"id":1,"name":"context","data":{"v":"old"},"last_updated":"old"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"count":1,"next":null,"results":[{"id":1,"name":"context","data":{"v":"old"},"last_updated":"old"}]}`))
 	}))
 	defer server.Close()
 	reg, err := netbox.NewRegistry("4.3")
@@ -555,6 +562,9 @@ func TestApplyReplacesChangedMediaContent(t *testing.T) {
 			}
 			apply(t, sc, dc)
 			src.AddFile("/media/content.png", []byte("new"))
+			for _, o := range src.Objects(ep) {
+				o["description"] = "updated metadata"
+			}
 			p := planAfter(t, sc, dc)
 			found := false
 			for _, c := range p.Changes {
@@ -582,5 +592,100 @@ func TestApplyReplacesChangedMediaContent(t *testing.T) {
 				t.Fatalf("content %q: %v", data, err)
 			}
 		})
+	}
+}
+
+func TestApplyConcurrentDestinationChange(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+	src.Add("dcim/sites", O{"name": "site", "slug": "site", "description": "source"})
+	dest := dst.Add("dcim/sites", O{"name": "site", "slug": "site", "description": "original"})
+	patches := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			patches++
+			dest["description"] = "concurrent"
+			if r.Header.Get("If-Match") != "" {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+		}
+		u, _ := url.Parse(dst.URL)
+		httputil.NewSingleHostReverseProxy(u).ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	sc, dc := client(t, src.URL, src.Token), client(t, proxy.URL, dst.Token)
+	plan := apply(t, sc, dc)
+	if plan.Failed() != 1 {
+		t.Errorf("failed objects %d; want 1", plan.Failed())
+	}
+	if patches != 1 {
+		t.Errorf("patch attempts %d; want 1", patches)
+	}
+	if dest["description"] != "concurrent" {
+		t.Errorf("concurrent destination overwritten: %v", dest["description"])
+	}
+}
+
+func TestApplyRefusesMissingConcurrencyProtection(t *testing.T) {
+	for _, mode := range []string{"missing-etag", "changed-before-get"} {
+		t.Run(mode, func(t *testing.T) {
+			src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+			src.Add("dcim/sites", O{"name": "site", "slug": "site", "description": "source"})
+			dest := dst.Add("dcim/sites", O{"name": "site", "slug": "site", "description": "original"})
+			patches := 0
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPatch {
+					patches++
+				}
+				u, _ := url.Parse(dst.URL)
+				proxy := httputil.NewSingleHostReverseProxy(u)
+				if mode == "missing-etag" {
+					proxy.ModifyResponse = func(resp *http.Response) error { resp.Header.Del("ETag"); return nil }
+				}
+				if mode == "changed-before-get" && strings.HasSuffix(r.URL.Path, "/1/") {
+					dest["last_updated"] = "concurrent"
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			defer proxy.Close()
+			plan := apply(t, client(t, src.URL, src.Token), client(t, proxy.URL, dst.Token))
+			if plan.Failed() != 1 || patches != 0 || dest["description"] != "original" {
+				t.Fatalf("failed=%d patches=%d description=%v", plan.Failed(), patches, dest["description"])
+			}
+		})
+	}
+}
+
+func TestApplyMediaConflictAfterMetadataWrite(t *testing.T) {
+	src, dst, sc, dc := pair(t)
+	source := src.Objects("dcim/device-types")[0]
+	source["front_image"] = src.URL + "/media/concurrent.png"
+	src.AddFile("/media/concurrent.png", []byte("old"))
+	apply(t, sc, dc)
+	source["description"] = "metadata update"
+	src.AddFile("/media/concurrent.png", []byte("new"))
+	destination := dst.Objects("dcim/device-types")[0]
+	uploads := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			uploads++
+			destination["description"] = "concurrent"
+			destination["last_updated"] = "concurrent"
+		}
+		u, _ := url.Parse(dst.URL)
+		httputil.NewSingleHostReverseProxy(u).ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	destination["front_image"] = strings.ReplaceAll(destination["front_image"].(string), dst.URL, proxy.URL)
+	plan := apply(t, sc, client(t, proxy.URL, dst.Token))
+	if plan.Failed() != 1 || uploads != 1 {
+		t.Fatalf("failures=%d uploads=%d", plan.Failed(), uploads)
+	}
+	if destination["description"] != "concurrent" {
+		t.Fatalf("concurrent description overwritten: %v", destination["description"])
+	}
+	data, err := client(t, proxy.URL, dst.Token).Download(context.Background(), destination["front_image"].(string))
+	if err != nil || string(data) != "old" {
+		t.Fatalf("media changed despite conflict: %q %v", data, err)
 	}
 }

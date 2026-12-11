@@ -52,8 +52,9 @@ func validateRepoURL(origin, remote string) error {
 
 // RefUpdate is one ref a push writes.
 type RefUpdate struct {
-	Ref   string
-	Force bool
+	Ref         string
+	Force       bool
+	ExpectedSHA string
 }
 
 func (g Git) bin() string {
@@ -143,11 +144,7 @@ type GitError struct {
 }
 
 func (e *GitError) Error() string {
-	msg := fmt.Sprintf("git %s: %v", e.Args[0], e.Err)
-	if e.Stderr != "" {
-		msg += ": " + e.Stderr
-	}
-	return msg
+	return fmt.Sprintf("git %s: %v", e.Args[0], e.Err)
 }
 
 func (e *GitError) Unwrap() error { return e.Err }
@@ -248,18 +245,23 @@ func (g Git) IsAncestor(ctx context.Context, dir, a, b string) (bool, error) {
 	}
 }
 
-// Push writes the given refs from dir to r with GitLab's ci.skip push option,
-// so the push starts no pipeline.
+// Push updates all refs atomically, using explicit leases for forced updates.
 func (g Git) Push(ctx context.Context, dir string, r Remote, refs []RefUpdate) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	args := []string{"push", "--porcelain", "-o", "ci.skip", r.URL}
+	args := []string{"push", "--atomic", "--porcelain", "-o", "ci.skip"}
+	for _, u := range refs {
+		if u.Force {
+			if u.ExpectedSHA == "" {
+				return errors.New("forced update requires the observed destination SHA")
+			}
+			args = append(args, "--force-with-lease="+u.Ref+":"+u.ExpectedSHA)
+		}
+	}
+	args = append(args, r.URL)
 	for _, u := range refs {
 		spec := u.Ref + ":" + u.Ref
-		if u.Force {
-			spec = "+" + spec
-		}
 		args = append(args, spec)
 	}
 	_, err := g.run(ctx, dir, &r, args...)

@@ -52,8 +52,8 @@ func (c *Client) UpdateSchedule(ctx context.Context, pid int, src, dst Schedule,
 		return nil
 	}
 	body := map[string]any{"cron_timezone": scheduleTimezone(src), "active": active}
-	if len(src.Inputs) > 0 {
-		body["inputs"] = src.Inputs
+	if inputs := scheduleInputChanges(src, dst); len(inputs) > 0 {
+		body["inputs"] = inputs
 	}
 	_, err := c.do(ctx, http.MethodPut, projectPath(pid, "pipeline_schedules/"+strconv.Itoa(dst.ID)), body, nil)
 	return err
@@ -89,6 +89,9 @@ func (c *Client) syncScheduleVariables(ctx context.Context, pid, sid int, src, d
 }
 
 func sameScheduleInputs(src, dst Schedule) bool {
+	if len(src.Inputs) != len(dst.Inputs) {
+		return false
+	}
 	have := make(map[string]json.RawMessage, len(dst.Inputs))
 	for _, input := range dst.Inputs {
 		have[input.Name] = input.Value
@@ -104,4 +107,19 @@ func sameScheduleInputs(src, dst Schedule) bool {
 		}
 	}
 	return true
+}
+
+func scheduleInputChanges(src, dst Schedule) []map[string]any {
+	changes := make([]map[string]any, 0, len(src.Inputs)+len(dst.Inputs))
+	names := make(map[string]bool, len(src.Inputs))
+	for _, input := range src.Inputs {
+		names[input.Name] = true
+		changes = append(changes, map[string]any{"name": input.Name, "value": input.Value})
+	}
+	for _, input := range dst.Inputs {
+		if !names[input.Name] {
+			changes = append(changes, map[string]any{"name": input.Name, "destroy": true})
+		}
+	}
+	return changes
 }

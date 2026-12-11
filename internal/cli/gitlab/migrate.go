@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,7 +38,8 @@ otherwise the run exits 3 to report the remaining work.
 A branch that exists on the destination is updated only by fast-forward; a
 diverged branch stops the command before anything is written, unless it is named
 in --overwrite-branch. Forced updates use the observed destination commit as a
-lease. All refs are pushed atomically; unsupported servers fail safely. A tag
+lease. A wildcard protection that blocks force pushes is never relaxed.
+All refs are pushed atomically; unsupported servers fail safely. A tag
 that differs always stops it.
 
 Not carried over: merge requests, issues and their history (GitLab's file
@@ -153,6 +155,22 @@ func (m *migration) gap(object, name, detail string) {
 	m.row(object, name, "not copied", detail)
 }
 
+func (m *migration) pending(verb string) string {
+	if m.opts.dryRun {
+		return m.act(verb)
+	}
+	return "pending " + verb
+}
+
+func (m *migration) complete(kind string) {
+	for _, r := range m.rows {
+		action, _ := r[2].(string)
+		if verb, ok := strings.CutPrefix(action, "pending "); ok && r[0] == kind {
+			r[2] = m.act(verb)
+		}
+	}
+}
+
 // act names an action in the tense of the run: "would create" or "created".
 func (m *migration) act(verb string) string {
 	if m.opts.dryRun {
@@ -229,17 +247,16 @@ func (m *migration) run(ctx context.Context) error {
 	dp, err := m.env.dst.Project(ctx, dstPath)
 	switch {
 	case err == nil:
-		m.dstProj = dp
+		if err := m.acceptDestination(dp, dstPath); err != nil {
+			return err
+		}
 		m.row("project", dstPath, "exists", "reused")
 	case gitlab.IsNotFound(err):
-		m.row("project", dstPath, m.act("create"), "settings copied from "+srcPath)
+		m.row("project", dstPath, m.pending("create"), "settings copied from "+srcPath)
 	default:
 		return fmt.Errorf("destination project %s: %w", dstPath, err)
 	}
 
-	if err := m.checkVisibility(); err != nil {
-		return err
-	}
 	if m.opts.verify {
 		m.verifyProjectSettings()
 	}
@@ -264,10 +281,7 @@ func (m *migration) run(ctx context.Context) error {
 		if m.opts.dryRun {
 			return m.planMetadata(ctx)
 		}
-		if err := m.createProject(ctx, ns.ID); err != nil {
-			return err
-		}
-		if err := m.snapshotProtections(ctx); err != nil {
+		if err := m.createProject(ctx, ns.ID, dstPath); err != nil {
 			return err
 		}
 	}
@@ -277,6 +291,7 @@ func (m *migration) run(ctx context.Context) error {
 			m.env.dst.GitRemote(m.dstProj).URL, lfs, filepath.Dir(m.mirror)); err != nil {
 			return fmt.Errorf("copying LFS objects: %w", err)
 		}
+		m.complete("lfs")
 		if err := m.push(ctx, updates); err != nil {
 			return err
 		}
@@ -360,12 +375,12 @@ func (m *migration) planRefs(ctx context.Context) ([]gitlab.RefUpdate, error) {
 		switch {
 		case have == "":
 			updates = append(updates, gitlab.RefUpdate{Ref: ref})
-			m.row(kind, name, m.act("create"), short(sha))
+			m.row(kind, name, m.pending("create"), short(sha))
 		case have == sha:
 			m.row(kind, name, "up to date", short(sha))
 		case kind == "branch" && overwrite[ref]:
 			updates = append(updates, gitlab.RefUpdate{Ref: ref, Force: true, ExpectedSHA: have})
-			m.row(kind, name, m.act("overwrite"), short(have)+" -> "+short(sha)+" (--overwrite-branch)")
+			m.row(kind, name, m.pending("overwrite"), short(have)+" -> "+short(sha)+" (--overwrite-branch)")
 		case kind == "branch":
 			ff, err := m.env.git.IsAncestor(ctx, m.mirror, have, sha)
 			if err != nil {
@@ -373,7 +388,7 @@ func (m *migration) planRefs(ctx context.Context) ([]gitlab.RefUpdate, error) {
 			}
 			if ff {
 				updates = append(updates, gitlab.RefUpdate{Ref: ref})
-				m.row(kind, name, m.act("update"), short(have)+" -> "+short(sha)+" (fast-forward)")
+				m.row(kind, name, m.pending("update"), short(have)+" -> "+short(sha)+" (fast-forward)")
 			} else {
 				conflicts++
 				m.row(kind, name, "conflict", "diverged on the destination; pass --overwrite-branch "+name+" to replace it")
@@ -433,7 +448,7 @@ var projectSettings = []string{
 	"keep_latest_artifact", "public_jobs", "lfs_enabled", "request_access_enabled",
 }
 
-func (m *migration) createProject(ctx context.Context, namespaceID int) error {
+func (m *migration) createProject(ctx context.Context, namespaceID int, dstPath string) error {
 	attrs := map[string]any{
 		"name":                   m.srcProj.Name,
 		"path":                   m.opts.name,
@@ -454,8 +469,11 @@ func (m *migration) createProject(ctx context.Context, namespaceID int) error {
 	if err != nil {
 		return fmt.Errorf("creating the destination project: %w", err)
 	}
-	m.dstProj = p
-	return nil
+	if err := m.acceptDestination(p, dstPath); err != nil {
+		return err
+	}
+	m.complete("project")
+	return m.snapshotProtections(ctx)
 }
 
 // planLFS lists the LFS objects the source's branches and tags point at and
@@ -479,7 +497,7 @@ func (m *migration) planLFS(ctx context.Context) ([]gitlab.LFSObject, error) {
 	for _, o := range missing {
 		size += o.Size
 	}
-	m.row("lfs", fmt.Sprintf("%d object(s)", len(missing)), m.act("copy"), fmt.Sprintf("%d bytes", size))
+	m.row("lfs", fmt.Sprintf("%d object(s)", len(missing)), m.pending("copy"), fmt.Sprintf("%d bytes", size))
 	return missing, nil
 }
 
@@ -491,6 +509,15 @@ func (m *migration) push(ctx context.Context, updates []gitlab.RefUpdate) (resul
 		// The run's context may already be cancelled (Ctrl-C mid-push); the lock must still come back.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
+		if err != nil && len(restore) > 0 {
+			last := restore[len(restore)-1]
+			check, cancelCheck := context.WithTimeout(rctx, 10*time.Second)
+			rules, readErr := m.env.dst.ProtectedBranches(check, m.dstProj.ID)
+			cancelCheck()
+			if readErr == nil && slices.ContainsFunc(rules, func(rule gitlab.ProtectedBranch) bool { return rule.Name == last && !rule.AllowForcePush }) {
+				restore = restore[:len(restore)-1]
+			}
+		}
 		for _, b := range restore {
 			if err := m.env.dst.SetForcePush(rctx, m.dstProj.ID, b, false); err != nil {
 				undo := fmt.Sprintf("PATCH %s/api/v4/projects/%d/protected_branches/%s with allow_force_push=false", m.env.dst.URL(), m.dstProj.ID, url.PathEscape(b))
@@ -505,6 +532,8 @@ func (m *migration) push(ctx context.Context, updates []gitlab.RefUpdate) (resul
 	if err := m.env.git.Push(ctx, m.mirror, m.env.dst.GitRemote(m.dstProj), updates); err != nil {
 		return fmt.Errorf("pushing to the destination: %w", err)
 	}
+	m.complete("branch")
+	m.complete("tag")
 	return nil
 }
 
@@ -520,7 +549,7 @@ func protects(rule string, branches map[string]bool) bool {
 }
 
 // unlockForcePush allows force pushes on the protected branches the push
-// overwrites and returns those it changed, to be locked again.
+// overwrites and returns those it attempted to change, to be locked again.
 func (m *migration) unlockForcePush(ctx context.Context, updates []gitlab.RefUpdate) ([]string, error) {
 	force := map[string]bool{}
 	for _, u := range updates {
@@ -536,15 +565,20 @@ func (m *migration) unlockForcePush(ctx context.Context, updates []gitlab.RefUpd
 	if err != nil {
 		return nil, err
 	}
+	for _, pb := range pbs {
+		if !pb.AllowForcePush && strings.Contains(pb.Name, "*") && protects(pb.Name, force) {
+			return nil, fmt.Errorf("refusing to relax wildcard protection %s", pb.Name)
+		}
+	}
 	var changed []string
 	for _, pb := range pbs {
 		if pb.AllowForcePush || !protects(pb.Name, force) {
 			continue
 		}
+		changed = append(changed, pb.Name)
 		if err := m.env.dst.SetForcePush(ctx, m.dstProj.ID, pb.Name, true); err != nil {
 			return changed, fmt.Errorf("allowing the force push to protected branch %s: %w", pb.Name, err)
 		}
-		changed = append(changed, pb.Name)
 	}
 	return changed, nil
 }

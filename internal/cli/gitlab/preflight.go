@@ -8,6 +8,14 @@ import (
 	"github.com/ftarasenko/koc/internal/gitlab"
 )
 
+func (m *migration) acceptDestination(p *gitlab.Project, path string) error {
+	if !strings.EqualFold(p.PathWithNamespace, path) {
+		return fmt.Errorf("destination %s resolved to %s; refusing migration", path, p.PathWithNamespace)
+	}
+	m.dstProj = p
+	return m.checkVisibility()
+}
+
 func (m *migration) checkVisibility() error {
 	if m.dstProj == nil {
 		return nil
@@ -18,7 +26,30 @@ func (m *migration) checkVisibility() error {
 	from, srcKnown := levels[src]
 	to, dstKnown := levels[dst]
 	if !srcKnown || !dstKnown {
-		return fmt.Errorf("cannot establish source and destination visibility; nothing was written")
+		return fmt.Errorf("cannot establish source and destination visibility")
+	}
+	access := func(p *gitlab.Project, visibility int) int {
+		switch p.Attrs["repository_access_level"] {
+		case "disabled":
+			return -1
+		case "private":
+			return 0
+		case "enabled":
+			return visibility
+		default:
+			return -2
+		}
+	}
+	source, target := access(m.srcProj, from), access(m.dstProj, to)
+	if source == -2 || target == -2 {
+		return fmt.Errorf("cannot establish repository access levels")
+	}
+	if to <= from && target > source {
+		if m.opts.verify {
+			m.gap("project", m.dstProj.PathWithNamespace, "destination repository access is broader than source")
+			return nil
+		}
+		return fmt.Errorf("destination repository access is broader than source")
 	}
 	if to <= from {
 		return nil
@@ -27,7 +58,7 @@ func (m *migration) checkVisibility() error {
 		m.gap("project", m.dstProj.PathWithNamespace, "destination visibility is broader than source ("+dst+" vs "+src+")")
 		return nil
 	}
-	return fmt.Errorf("destination visibility %s is broader than source %s; narrow the destination visibility before migrating; nothing was written", dst, src)
+	return fmt.Errorf("destination visibility %s is broader than source %s; narrow the destination visibility before migrating", dst, src)
 }
 
 func (m *migration) snapshotProtections(ctx context.Context) error {

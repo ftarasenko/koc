@@ -165,6 +165,8 @@ func (s copySession) verify(ctx context.Context, o *output.Options, rels []strin
 		}
 		have, err := s.dst.ReadKVDataAt(ctx, s.dstMount, to, 0)
 		switch {
+		case errors.Is(err, vault.ErrNotFound) && !errors.Is(err, vault.ErrDeleted) && vault.NotFoundReason(err) != "":
+			return fmt.Errorf("reading destination %q: %w", to, err)
 		case deleted && errors.Is(err, vault.ErrNotFound):
 		case deleted && err == nil:
 			rows = append(rows, []any{from, to, len(have), statusDeleted})

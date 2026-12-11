@@ -57,3 +57,22 @@ func TestScheduleRemovesDestinationOnlyInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduleVariableFailureLeavesSchedulePaused(t *testing.T) {
+	calls := 0
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["active"] != false || r.Method != http.MethodPut {
+				t.Error("expected pause before variable write")
+			}
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	src := Schedule{Variables: []ScheduleVariable{{Key: "MODE", Value: "new"}}}
+	if err := c.UpdateSchedule(t.Context(), 1, src, Schedule{ID: 1, Active: true}, true); err == nil || calls != 2 {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}

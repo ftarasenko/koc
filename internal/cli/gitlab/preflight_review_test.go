@@ -1,9 +1,13 @@
 package gitlabcli
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ftarasenko/koc/internal/gitlab"
@@ -95,7 +99,7 @@ func TestDestinationVisibilityOrdering(t *testing.T) {
 	for _, src := range []string{"private", "internal", "public"} {
 		for _, dst := range []string{"private", "internal", "public"} {
 			t.Run(src+" to "+dst, func(t *testing.T) {
-				m := migration{srcProj: &gitlab.Project{Attrs: map[string]any{"visibility": src}}, dstProj: &gitlab.Project{Attrs: map[string]any{"visibility": dst}}}
+				m := migration{srcProj: &gitlab.Project{Attrs: map[string]any{"visibility": src, "repository_access_level": "enabled"}}, dstProj: &gitlab.Project{Attrs: map[string]any{"visibility": dst, "repository_access_level": "enabled"}}}
 				wantRefusal := (src == "private" && dst != "private") || (src == "internal" && dst == "public")
 				if err := m.checkVisibility(); (err != nil) != wantRefusal {
 					t.Fatalf("visibility error=%v, refusal expected=%t", err, wantRefusal)
@@ -122,5 +126,77 @@ func TestIncludesResolveDefaultAndCommitSHA(t *testing.T) {
 		if row := find(rows, "check", name); row != nil {
 			t.Fatalf("valid include warned: %+v", row)
 		}
+	}
+}
+
+func TestRepositoryAccessBeforePush(t *testing.T) {
+	src, sp := seedSource(t)
+	sp.Attrs["visibility"] = "public"
+	sp.Attrs["repository_access_level"] = "private"
+	dst := seedDestination(t)
+	dst.AddProject("project_k/deployments", "region-a", map[string]any{"visibility": "public"})
+	_, err := migrate(t, src, dst, migrateOptions{})
+	if err == nil || !strings.Contains(err.Error(), "repository access") || writes(dst) != 0 {
+		t.Fatalf("err=%v writes=%d", err, writes(dst))
+	}
+}
+
+func TestRestoreAfterLostProtectionResponse(t *testing.T) {
+	var enabled, attempted atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]gitlab.ProtectedBranch{{Name: "main", AllowForcePush: enabled.Load()}})
+			return
+		}
+		var body struct {
+			Allow bool `json:"allow_force_push"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		enabled.Store(body.Allow)
+		if body.Allow {
+			attempted.Store(true)
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	dst, err := gitlab.New(gitlab.Config{URL: srv.URL, Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := migration{env: migrateEnv{dst: dst}, dstProj: &gitlab.Project{ID: 1}}
+	err = m.push(t.Context(), []gitlab.RefUpdate{{Ref: "refs/heads/main", Force: true}})
+	if err == nil || !attempted.Load() || enabled.Load() {
+		t.Fatalf("err=%v enabled=%v", err, enabled.Load())
+	}
+}
+
+func TestSchedulesConsumeMatchesOnce(t *testing.T) {
+	a := gitlab.Schedule{Description: "nightly", Variables: []gitlab.ScheduleVariable{{Key: "mode", Value: "one"}}}
+	b := a
+	b.Variables = []gitlab.ScheduleVariable{{Key: "mode", Value: "two"}}
+	for _, tc := range []struct {
+		dst  []gitlab.Schedule
+		gaps int
+	}{{[]gitlab.Schedule{b, a}, 0}, {[]gitlab.Schedule{{}, {}}, 2}} {
+		m := migration{opts: migrateOptions{dryRun: true}}
+		if err := m.matchSchedules(t.Context(), []gitlab.Schedule{a, b}, map[string][]gitlab.Schedule{scheduleKey(a): tc.dst}); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.gaps) != tc.gaps || len(m.rows) != 2 {
+			t.Fatal(m.rows)
+		}
+		if tc.gaps == 0 && (m.rows[0][2] != "up to date" || m.rows[1][2] != "up to date") {
+			t.Fatal(m.rows)
+		}
+	}
+}
+
+func TestMovedProjectRejectedBeforeReuse(t *testing.T) {
+	m := migration{}
+	if err := m.acceptDestination(&gitlab.Project{PathWithNamespace: "other/project"}, "expected/project"); err == nil || m.dstProj != nil {
+		t.Fatalf("accepted moved project: %v", err)
 	}
 }

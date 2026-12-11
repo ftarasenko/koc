@@ -191,9 +191,8 @@ func remoteEnv(cfg Config) ([]string, func(), error) {
 func parseRefs(out []byte) map[string]string {
 	refs := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 {
-			refs[f[1]] = f[0]
+		if i := strings.IndexAny(line, " \t"); i > 0 && i < len(line)-1 {
+			refs[line[i+1:]] = line[:i]
 		}
 	}
 	return refs

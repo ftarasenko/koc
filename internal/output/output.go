@@ -667,10 +667,40 @@ func writeJSON(w io.Writer, v any) error {
 	return nil
 }
 
+func yamlNumbers(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		tag := "!!int"
+		if strings.ContainsAny(string(x), ".eE") {
+			tag = "!!float"
+		}
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: string(x)}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = yamlNumbers(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = yamlNumbers(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = yamlNumbers(item)
+		}
+		return out
+	}
+	return v
+}
+
 func writeYAML(w io.Writer, v any) error {
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)
-	if err := enc.Encode(v); err != nil {
+	if err := enc.Encode(yamlNumbers(v)); err != nil {
 		return fmt.Errorf("encoding YAML: %w", err)
 	}
 	return enc.Close()

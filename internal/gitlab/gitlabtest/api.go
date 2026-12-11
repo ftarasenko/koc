@@ -356,7 +356,9 @@ func (s *Server) schedulesAPI(w http.ResponseWriter, r *http.Request, p *Project
 		}
 		s.count(r, "pipeline_schedules")
 		body := decode(r)
-		p.Schedules[i].CronTimezone = str(body, "cron_timezone")
+		if _, ok := body["cron_timezone"]; ok {
+			p.Schedules[i].CronTimezone = str(body, "cron_timezone")
+		}
 		p.Schedules[i].Active = boolean(body, "active")
 		p.Schedules[i].Inputs = scheduleInputs(body, p.Schedules[i].Inputs)
 		writeJSON(w, http.StatusOK, p.Schedules[i])

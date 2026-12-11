@@ -247,6 +247,9 @@ func equalValues(a, b any) bool {
 func (p *planner) diff(fields []Field, src, dst Object) []string {
 	var out []string
 	for _, f := range fields {
+		if f.IsFile() && isEmpty(src[f.Name]) {
+			continue
+		}
 		if f.Kind == kindCustomDefault {
 			f = p.src.definitionField(src, f.Name)
 		}

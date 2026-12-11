@@ -689,3 +689,72 @@ func TestApplyMediaConflictAfterMetadataWrite(t *testing.T) {
 		t.Fatalf("media changed despite conflict: %q %v", data, err)
 	}
 }
+
+func TestApplyDetectsChangesBetweenPasses(t *testing.T) {
+	for _, mode := range []string{"edit", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+			src.Add("dcim/sites", O{"name": "site", "slug": "site", "description": "source"})
+			dest := dst.Add("dcim/sites", O{"name": "site", "slug": "site", "description": "original"})
+			u, _ := url.Parse(dst.URL)
+			backend := httputil.NewSingleHostReverseProxy(u)
+			reads, writes := 0, 0
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPatch {
+					writes++
+				}
+				if r.URL.Path == "/api/dcim/sites/" {
+					reads++
+					if reads == 2 {
+						if mode == "delete" {
+							_, _ = w.Write([]byte(`{"count":0,"results":[]}`))
+							return
+						}
+						dest["last_updated"] = "newer"
+						dest["description"] = "operator"
+					}
+				}
+				backend.ServeHTTP(w, r)
+			}))
+			defer proxy.Close()
+			p := apply(t, client(t, src.URL, src.Token), client(t, proxy.URL, dst.Token))
+			if p.Failed() != 1 || writes != 1 {
+				t.Fatalf("failures=%d writes=%d", p.Failed(), writes)
+			}
+		})
+	}
+}
+
+func TestApplyRefusesLegacyDestinationBeforeWrites(t *testing.T) {
+	reg, _ := netbox.NewRegistry("4.3")
+	if _, err := netbox.Apply(t.Context(), reg, nil, nil, "4.3.5", "4.3.5", nil, nil); err == nil || !strings.Contains(err.Error(), "ETag") {
+		t.Fatalf("expected early refusal: %v", err)
+	}
+}
+
+func TestAmbiguousContactPreventsAssignmentUpdate(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.3.5"), netboxtest.New(t, "4.6.0")
+	add := func(s *netboxtest.Server, priority string) O {
+		site := s.Add("dcim/sites", O{"name": "site", "slug": "site"})
+		contact := s.Add("tenancy/contacts", O{"name": "duplicate"})
+		return s.Add("tenancy/contact-assignments", O{"object_type": "dcim.site", "object_id": site["id"], "contact": ref(contact), "priority": choice(priority)})
+	}
+	add(src, "primary")
+	assignment := add(dst, "secondary")
+	dst.Add("tenancy/contacts", O{"name": "duplicate"})
+	sc, dc := client(t, src.URL, src.Token), client(t, dst.URL, dst.Token)
+	for _, p := range []*netbox.Plan{planAfter(t, sc, dc), apply(t, sc, dc)} {
+		found := false
+		for _, c := range p.Changes {
+			if c.Endpoint == "tenancy/contact-assignments" && c.Action == netbox.ActionUnresolved {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected unresolved assignment: %+v", p.Changes)
+		}
+	}
+	if fmt.Sprint(assignment["priority"]) != fmt.Sprint(choice("secondary")) {
+		t.Fatal("assignment changed")
+	}
+}

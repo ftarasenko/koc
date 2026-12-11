@@ -31,8 +31,8 @@ Not moved: users, groups, permissions and tokens; webhooks, event rules and
 remote data sources (they point at the source's surroundings); per-user state
 such as bookmarks and notifications; the change log and jobs.
 
-The source must be NetBox 4.3. The destination must be the same version or
-4.6; conversions between other versions have not been verified.
+The source must be NetBox 4.3. Writes require a NetBox 4.6 destination
+with ETag support. Dry-run and verification also accept NetBox 4.3.
 
 Objects are written in dependency order; references that close a cycle
 (primary IPs, a virtual chassis master, references in custom fields) are set in

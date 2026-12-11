@@ -29,7 +29,7 @@ func (c *Client) readObjectMedia(ctx context.Context, m *Model, o Object) {
 
 func uncheckedMedia(fields []Field, src, dst Object) string {
 	for _, f := range fields {
-		if !f.IsFile() {
+		if !f.IsFile() || isEmpty(src[f.Name]) {
 			continue
 		}
 		for _, o := range []Object{src, dst} {

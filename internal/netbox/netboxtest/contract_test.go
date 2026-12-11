@@ -1,6 +1,7 @@
 package netboxtest_test
 
 import (
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -57,5 +58,27 @@ func TestContractUsesResolvedV2Token(t *testing.T) {
 	setContractScheme(c)
 	if c.Scheme != "Bearer " {
 		t.Fatalf("scheme = %q", c.Scheme)
+	}
+}
+
+func TestContractETagByVersion(t *testing.T) {
+	for _, version := range []string{"4.3.5", "4.6.0"} {
+		t.Run(version, func(t *testing.T) {
+			fake := netboxtest.New(t, version)
+			fake.Add("dcim/sites", map[string]any{"name": "site", "slug": "site"})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fake.URL+"/api/dcim/sites/1/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Token "+fake.Token)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK || (resp.Header.Get("ETag") != "") != strings.HasPrefix(version, "4.6.") {
+				t.Fatalf("status=%d ETag=%q", resp.StatusCode, resp.Header.Get("ETag"))
+			}
+		})
 	}
 }

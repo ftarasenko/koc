@@ -280,6 +280,7 @@ func TestMigrate_DivergedBranch(t *testing.T) {
 	}
 	wantAction(t, rows, "branch", "master", "conflict")
 	wantAction(t, rows, "branch", "ks2026.2", "kept")
+	wantAction(t, rows, "branch", "customer/tuning", "pending create")
 
 	rows, err = migrate(t, src, dst, migrateOptions{overwrite: []string{"master"}, overwriteVariables: true})
 	if err != nil {
@@ -371,21 +372,10 @@ func TestMigrate_OverwriteUnderWildcardRule(t *testing.T) {
 	dp.Protected = []gitlab.ProtectedBranch{{Name: "customer/*",
 		PushAccessLevels: []gitlab.AccessLevel{{AccessLevel: 40}}, MergeAccessLevels: []gitlab.AccessLevel{{AccessLevel: 30}}}}
 
-	rows, err := migrate(t, src, dst, migrateOptions{overwrite: []string{"customer/tuning"}})
-	if err != nil {
-		t.Fatalf("migrate: %v", err)
+	_, err := migrate(t, src, dst, migrateOptions{overwrite: []string{"customer/tuning"}})
+	if err == nil || !strings.Contains(err.Error(), "wildcard") || dst.Requests["PATCH protected_branch"] != 0 || dst.Ref(dp, "refs/heads/customer/tuning") == src.Ref(sp, "refs/heads/customer/tuning") {
+		t.Fatalf("unsafe overwrite: %v", err)
 	}
-	wantAction(t, rows, "branch", "customer/tuning", "overwritten")
-	if dst.Requests["PATCH protected_branch"] != 2 {
-		t.Errorf("force push toggled %d time(s), want unlock and lock", dst.Requests["PATCH protected_branch"])
-	}
-	if dp.Protected[0].AllowForcePush {
-		t.Error("allow_force_push left enabled on customer/*")
-	}
-	if dst.Ref(dp, "refs/heads/customer/tuning") != src.Ref(sp, "refs/heads/customer/tuning") {
-		t.Error("customer/tuning was not overwritten")
-	}
-	wantAction(t, rows, "project", "project_k/deployments/region-a", "updated")
 }
 
 // A first run that created the project but failed to push leaves an empty

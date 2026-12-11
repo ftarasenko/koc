@@ -45,6 +45,12 @@ func SameSchedule(src, dst Schedule, active bool) bool {
 
 // UpdateSchedule completes a matching schedule, including partially copied variables.
 func (c *Client) UpdateSchedule(ctx context.Context, pid int, src, dst Schedule, active bool) error {
+	if dst.Active && !SameSchedule(src, dst, active) {
+		if _, err := c.do(ctx, http.MethodPut, projectPath(pid, "pipeline_schedules/"+strconv.Itoa(dst.ID)), map[string]any{"active": false}, nil); err != nil {
+			return err
+		}
+		dst.Active = false
+	}
 	if err := c.syncScheduleVariables(ctx, pid, dst.ID, src, dst); err != nil {
 		return err
 	}

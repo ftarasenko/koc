@@ -241,20 +241,52 @@ func (m *migration) schedules(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("source pipeline schedules: %w", err)
 	}
-	have := map[string]gitlab.Schedule{}
+	have := map[string][]gitlab.Schedule{}
 	if m.dstProj != nil {
 		dst, err := m.env.dst.Schedules(ctx, m.dstID())
 		if err != nil {
 			return fmt.Errorf("destination pipeline schedules: %w", err)
 		}
 		for _, s := range dst {
-			have[scheduleKey(s)] = s
+			have[scheduleKey(s)] = append(have[scheduleKey(s)], s)
 		}
 	}
+	return m.matchSchedules(ctx, src, have)
+}
+
+func (m *migration) matchSchedules(ctx context.Context, src []gitlab.Schedule, have map[string][]gitlab.Schedule) error {
+	pending := map[string][]gitlab.Schedule{}
 	for _, s := range src {
-		existing, exists := have[scheduleKey(s)]
-		if err := m.syncSchedule(ctx, s, existing, exists); err != nil {
-			return err
+		k := scheduleKey(s)
+		matches := have[k]
+		i := slices.IndexFunc(matches, func(d gitlab.Schedule) bool {
+			active := d.Active
+			if m.opts.activateSchedules {
+				active = s.Active
+			}
+			return gitlab.SameSchedule(s, d, active)
+		})
+		if i < 0 {
+			pending[k] = append(pending[k], s)
+			continue
+		}
+		m.row("schedule", s.Description+" ("+s.Cron+")", "up to date", "")
+		have[k] = slices.Delete(matches, i, i+1)
+	}
+	for _, k := range sortedKeys(pending) {
+		group, matches := pending[k], have[k]
+		for _, s := range group {
+			if len(matches) > 0 && (len(group) > 1 || len(matches) > 1) {
+				m.gap("schedule", s.Description, "ambiguous destination schedules")
+				continue
+			}
+			var d gitlab.Schedule
+			if len(matches) == 1 {
+				d = matches[0]
+			}
+			if err := m.syncSchedule(ctx, s, d, len(matches) == 1); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -265,10 +297,6 @@ func (m *migration) syncSchedule(ctx context.Context, s, existing gitlab.Schedul
 	active := s.Active && m.opts.activateSchedules
 	if exists && !m.opts.activateSchedules {
 		active = existing.Active
-	}
-	if exists && gitlab.SameSchedule(s, existing, active) {
-		m.row("schedule", name, "up to date", "")
-		return nil
 	}
 	verb := "create"
 	if exists {

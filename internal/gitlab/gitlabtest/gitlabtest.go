@@ -156,7 +156,7 @@ func (s *Server) createProject(namespace, name, path string, attrs map[string]an
 	if _, ok := s.ns[namespace]; !ok {
 		return nil, fmt.Errorf("no namespace %s", namespace)
 	}
-	p := &Project{ID: s.id(), Name: name, Path: path, Namespace: namespace, Attrs: map[string]any{"visibility": "private"}}
+	p := &Project{ID: s.id(), Name: name, Path: path, Namespace: namespace, Attrs: map[string]any{"visibility": "private", "repository_access_level": "enabled"}}
 	for k, v := range attrs {
 		p.Attrs[k] = v
 	}

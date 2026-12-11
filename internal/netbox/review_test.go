@@ -84,3 +84,20 @@ func TestPrefixDoesNotAdoptOtherVRF(t *testing.T) {
 	}
 	t.Fatal("prefix missing")
 }
+
+func TestPreserveDestinationOnlyImage(t *testing.T) {
+	fields := []Field{{Name: "front_image", Kind: kindFile}}
+	dst := Object{"front_image": "https://example.com/image"}
+	if diff := (&planner{}).diff(fields, Object{}, dst); len(diff) != 0 || uncheckedMedia(fields, Object{}, dst) != "" {
+		t.Fatalf("unexpected image change: %v", diff)
+	}
+}
+
+func TestAmbiguousDestinationBlocksDependents(t *testing.T) {
+	src, dst := region(0, "1500"), region(100, "9000")
+	dst.add("dcim/sites", Object{"name": "Site 1", "slug": "site-1"})
+	got := actions(plan(t, "4.3.5", "4.6.0", src.snap, dst.snap))
+	if got["dcim/interfaces node-1 / eth0"].Action != ActionUnresolved {
+		t.Fatalf("dependent was not blocked: %v", got)
+	}
+}

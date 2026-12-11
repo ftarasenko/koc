@@ -137,3 +137,22 @@ func TestExportImportPreservesLargeJSONNumbers(t *testing.T) {
 		t.Error("decrypt rounded integer")
 	}
 }
+
+func TestVerifyDeletedSourceRejectsInvalidDestination(t *testing.T) {
+	s, d := vaulttest.New(t), vaulttest.New(t)
+	s.Put("", "secret_v2", "gone", map[string]any{"k": "v"})
+	s.SoftDelete("", "secret_v2", "gone")
+	src, _ := vault.New(t.Context(), vault.Config{Addr: s.URL, Token: s.RootToken})
+	for _, cfg := range []vault.Config{{KVMount: "unknown"}, {Namespace: "unknown"}} {
+		cfg.Addr, cfg.Token = d.URL, d.RootToken
+		dst, err := vault.New(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := copyOptions{copyFlags: copyFlags{verify: true}, srcPath: "gone", dstPath: "out", srcDisplay: "gone"}
+		err = runKVCopy(t.Context(), src, dst, &output.Options{}, opts, &bytes.Buffer{})
+		if err == nil || vault.NotFoundReason(err) == "" {
+			t.Fatalf("invalid destination: %v", err)
+		}
+	}
+}

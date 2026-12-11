@@ -162,6 +162,25 @@ func (c *Client) lfsBatch(ctx context.Context, repoURL, op string, objs []LFSObj
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, safeError("LFS batch "+op+": failed", err)
 	}
+	want := make(map[string]int64, len(objs))
+	for _, o := range objs {
+		want[o.OID] = o.Size
+	}
+	for _, o := range out.Objects {
+		if size, ok := want[o.OID]; !ok || size != o.Size {
+			return nil, errors.New("LFS batch: unexpected, duplicate or mismatched object")
+		}
+		delete(want, o.OID)
+		if o.Error == nil {
+			action, present := o.Actions[op]
+			if (op == "download" || present) && action.Href == "" {
+				return nil, fmt.Errorf("LFS batch: missing %s action", op)
+			}
+		}
+	}
+	if len(want) != 0 {
+		return nil, errors.New("LFS batch: incomplete object response")
+	}
 	return out.Objects, nil
 }
 
@@ -181,29 +200,17 @@ func MissingLFS(ctx context.Context, dst *Client, dstRepo string, objs []LFSObje
 	}
 	byOID := make(map[string]lfsBatchObject, len(res))
 	for _, o := range res {
-		if _, duplicate := byOID[o.OID]; duplicate {
-			return nil, errors.New("LFS inspection: duplicate object response")
-		}
 		byOID[o.OID] = o
-	}
-	if len(byOID) != len(objs) {
-		return nil, errors.New("LFS inspection: incomplete object response")
 	}
 	var out []LFSObject
 	for _, want := range objs {
-		o, ok := byOID[want.OID]
-		if !ok || o.Size != want.Size {
-			return nil, errors.New("LFS inspection: mismatched object response")
-		}
+		o := byOID[want.OID]
 		if o.Error != nil {
 			if o.Error.Code != http.StatusNotFound {
 				return nil, fmt.Errorf("LFS object: server error %d", o.Error.Code)
 			}
 			out = append(out, want)
 			continue
-		}
-		if action, ok := o.Actions["download"]; !ok || action.Href == "" {
-			return nil, errors.New("LFS inspection: missing download action")
 		}
 	}
 	return out, nil
@@ -235,6 +242,9 @@ func CopyLFS(ctx context.Context, src, dst *Client, srcRepo, dstRepo string, obj
 		if u.Error != nil {
 			return fmt.Errorf("destination LFS object: server error %d", u.Error.Code)
 		}
+	}
+	for _, d := range down {
+		u := upByOID[d.OID]
 		if _, ok := u.Actions["upload"]; !ok {
 			continue
 		}

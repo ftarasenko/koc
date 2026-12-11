@@ -137,7 +137,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
 			return
 		}
-		w.Header().Set("ETag", fmt.Sprintf(`W/"%v"`, o["last_updated"]))
+		if strings.HasPrefix(s.Version, "4.6.") {
+			w.Header().Set("ETag", fmt.Sprintf(`W/"%v"`, o["last_updated"]))
+		}
 		writeJSON(w, http.StatusOK, o)
 	case r.Method != http.MethodGet:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "Method not allowed."})

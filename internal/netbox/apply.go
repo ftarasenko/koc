@@ -29,11 +29,11 @@ type applier struct {
 	fields     map[string][]Field
 	dstRules   map[string]rule
 	dstSnap    Snapshot
-	// ids maps "endpoint#source id" to the destination id.
-	ids     map[string]string
-	changes map[string]*Change
-	userID  string // the destination token's user, once asked
-	order   []string
+	ids        map[string]string // "endpoint#source id" to the destination id
+	expected   map[string]string
+	changes    map[string]*Change
+	userID     string // the destination token's user, once asked
+	order      []string
 }
 
 // Apply moves src into the destination behind dst: pass 1 creates and updates
@@ -47,8 +47,11 @@ func Apply(ctx context.Context, reg *Registry, srcC, dstC *Client, srcVersion, d
 	if err != nil {
 		return nil, err
 	}
+	if majorMinor(dstVersion) != "4.6" {
+		return nil, fmt.Errorf("NetBox %s lacks ETag protection; apply requires NetBox 4.6", dstVersion)
+	}
 	a := &applier{srcC: srcC, dstC: dstC, fields: map[string][]Field{}, dstRules: map[string]rule{},
-		dstSnap: Snapshot{}, ids: map[string]string{}, changes: map[string]*Change{}}
+		dstSnap: Snapshot{}, expected: map[string]string{}, ids: map[string]string{}, changes: map[string]*Change{}}
 	for _, m := range reg.Models {
 		a.fields[m.Endpoint] = m.Fields
 	}
@@ -183,6 +186,9 @@ func (a *applier) place(ctx context.Context, m *Model, fields []Field, matcher *
 	default:
 		a.record(m, o, d.Action, d.Detail)
 	}
+	if id, ok := a.ids[self]; ok {
+		a.expected[self], _ = a.dst.byID[m.Endpoint][id]["last_updated"].(string)
+	}
 }
 
 // byNesting puts a module before the modules installed in its bays, whose
@@ -248,14 +254,23 @@ func (a *applier) pass2(ctx context.Context, m *Model, objs []Object) error {
 		return err
 	}
 	for _, o := range objs {
-		id, ok := a.ids[m.Endpoint+"#"+idString(o["id"])]
+		self := m.Endpoint + "#" + idString(o["id"])
+		id, ok := a.ids[self]
 		if !ok {
 			continue
 		}
-		if c := a.changes[m.Endpoint+"#"+idString(o["id"])]; c != nil && c.Action == ActionFailed {
+		if c := a.changes[self]; c != nil && c.Action == ActionFailed {
 			continue
 		}
-		if d := a.dst.byID[m.Endpoint][id]; d != nil {
+		d := a.dst.byID[m.Endpoint][id]
+		switch {
+		case d == nil:
+			a.record(m, o, ActionFailed, "destination disappeared between passes")
+		case a.expected[self] == "" && len(a.diff(a.fields[m.Endpoint], o, d)) > 0:
+			a.record(m, o, ActionFailed, "missing first-pass destination version")
+		case a.expected[self] != "" && a.expected[self] != d["last_updated"]:
+			a.record(m, o, ActionFailed, "destination changed between passes")
+		default:
 			a.update(ctx, m, a.fields[m.Endpoint], o, d, false)
 		}
 	}

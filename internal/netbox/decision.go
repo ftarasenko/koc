@@ -23,15 +23,18 @@ type decision struct {
 
 func (p *planner) matcher(m *Model, src, dst []Object) *modelMatcher {
 	x := &modelMatcher{p: p, model: m, destination: dst, byKey: map[string][]Object{}, sourceCounts: map[string]int{}, sourceKeys: map[string]bool{}, taken: map[string]bool{}}
+	for _, o := range dst {
+		if k, ok := p.dst.key(m, o); ok {
+			x.byKey[k] = append(x.byKey[k], o)
+		}
+	}
 	for _, o := range src {
 		if k, ok := p.src.key(m, o); ok {
 			x.sourceCounts[k]++
 			x.sourceKeys[k] = true
-		}
-	}
-	for _, o := range dst {
-		if k, ok := p.dst.key(m, o); ok {
-			x.byKey[k] = append(x.byKey[k], o)
+			if len(x.byKey[k]) > 1 {
+				p.unresolved[m.Endpoint+"#"+idString(o["id"])] = "ambiguous destination"
+			}
 		}
 	}
 	return x
@@ -48,8 +51,16 @@ func (x *modelMatcher) decide(o Object, fields []Field) decision {
 	case x.sourceCounts[k] > 1:
 		d.Action, d.Detail = ActionAmbiguous, fmt.Sprintf("%d source objects share its key", x.sourceCounts[k])
 		return d
+	case len(x.byKey[k]) > 1:
+		d.Action, d.Detail = ActionAmbiguous, fmt.Sprintf("%d destination objects share its key", len(x.byKey[k]))
+		return d
 	case p.unresolved[m.Endpoint+"#"+idString(o["id"])] != "":
 		d.Action, d.Detail = ActionUnresolved, p.unresolved[m.Endpoint+"#"+idString(o["id"])]
+		return d
+	}
+	if reason := p.unresolvedRef(fields, o); reason != "" {
+		p.unresolved[m.Endpoint+"#"+idString(o["id"])] = reason
+		d.Action, d.Detail = ActionUnresolved, reason
 		return d
 	}
 	matches := x.byKey[k]
@@ -69,8 +80,6 @@ func (x *modelMatcher) decide(o Object, fields []Field) decision {
 		} else {
 			d.Action = ActionSame
 		}
-	default:
-		d.Action, d.Detail = ActionAmbiguous, fmt.Sprintf("%d destination objects share its key", len(matches))
 	}
 	return d
 }

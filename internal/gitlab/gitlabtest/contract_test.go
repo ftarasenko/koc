@@ -1,6 +1,8 @@
 package gitlabtest_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"testing"
@@ -69,12 +71,12 @@ func TestContract(t *testing.T) {
 func newContractClient(t *testing.T) (*testcontract.Client, *gitlabtest.Server) {
 	t.Helper()
 	if os.Getenv("GITLABTEST_URL") != "" {
-		return testcontract.New(t, "GITLABTEST", "", "", "PRIVATE-TOKEN", ""), nil
+		return testcontract.New(t, "GITLABTEST", "", "", "Authorization", "Bearer "), nil
 	}
 	fake := gitlabtest.New(t, "18.2.8")
 	fake.AddNamespace("contract")
 	fake.AddUser("contract-member", "active")
-	return testcontract.New(t, "GITLABTEST", fake.URL, fake.Token, "PRIVATE-TOKEN", ""), fake
+	return testcontract.New(t, "GITLABTEST", fake.URL, fake.Token, "Authorization", "Bearer "), fake
 }
 
 func TestLiveContractDoesNotRequireGitBackend(t *testing.T) {
@@ -91,5 +93,23 @@ func TestLiveContractDoesNotRequireGitBackend(t *testing.T) {
 	})
 	if !completed {
 		t.Fatal("live contract silently skipped without git backend")
+	}
+}
+
+func TestLiveContractAuthenticatesOAuthTokens(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer oauth-test" {
+			http.Error(w, "OAuth bearer token required", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"version":"18.2.8"}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GITLABTEST_URL", srv.URL)
+	t.Setenv("GITLABTEST_TOKEN", "oauth-test")
+	c, _ := newContractClient(t)
+	got := c.Request(t, http.MethodGet, "/api/v4/version", nil, http.StatusOK)
+	if got["version"] != "18.2.8" {
+		t.Fatal("authenticated contract response missing")
 	}
 }

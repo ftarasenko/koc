@@ -21,6 +21,7 @@ import (
 	"github.com/ftarasenko/koc/internal/auth"
 	"github.com/ftarasenko/koc/internal/output"
 	computeapi "github.com/ftarasenko/koc/pkg/openstack/compute"
+	"github.com/ftarasenko/koc/pkg/openstack/resolve"
 )
 
 // The "compute host" drains: emptying one compute host of its servers.
@@ -74,6 +75,10 @@ const (
 // hostDrainFlags are the options every "compute host" drain accepts. Each verb
 // adds its own on top (a target host, block-migration knobs, confirmation).
 type hostDrainFlags struct {
+	name        string
+	status      string
+	project     string
+	projectID   string
 	maxServers  int
 	parallel    int
 	wait        bool
@@ -95,10 +100,53 @@ func (f *hostDrainFlags) validate() error {
 	return nil
 }
 
+// A missing value (for example an unset shell variable) would drop the
+// corresponding query parameter and could move every server on the host.
+func hostArgs(cmd *cobra.Command, args []string) error {
+	if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(args[0]) == "" {
+		return errors.New("source host must not be empty")
+	}
+	for _, name := range []string{"name", "project", "status"} {
+		flag := cmd.Flags().Lookup(name)
+		if flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
+			return fmt.Errorf("--%s must not be empty", name)
+		}
+	}
+	return nil
+}
+
+// newHostClient resolves a named project strictly, using the same session as Nova.
+func (f *hostDrainFlags) newHostClient(ctx context.Context, a *auth.Options) (*gophercloud.ServiceClient, error) {
+	s, err := newComputeSession(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	f.pinMicroversion = a.ComputeAPIVersionPinnable()
+	f.projectID = f.project
+	if f.project != "" && !resolve.IsUUID(f.project) {
+		identity, err := s.auth.Identity()
+		if err != nil {
+			return nil, err
+		}
+		f.projectID, err = resolve.ProjectID(ctx, identity, f.project)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.client, nil
+}
+
 // registerHostDrainFlags installs the shared flags. moves names the action in
 // the help text ("migrated", "evacuated") so each verb reads naturally.
 func registerHostDrainFlags(cmd *cobra.Command, f *hostDrainFlags, moves string) {
 	fl := cmd.Flags()
+	// UNVERIFIED against KeyStack. Match the OSC server list filters.
+	fl.StringVar(&f.name, "name", "", "select servers by name (regular expression)")
+	fl.StringVar(&f.status, "status", "", "select servers by initial status, e.g. ACTIVE")
+	fl.StringVar(&f.project, "project", "", "select servers owned by this project (name or ID)")
 	fl.IntVar(&f.maxServers, "max-servers", 0,
 		"move at most this many servers, leaving the rest on the host; 0 moves all of them")
 	fl.IntVar(&f.parallel, "parallel", 1, "move this many servers at a time")
@@ -137,10 +185,11 @@ type drainMode struct {
 	precheck func(ctx context.Context, client *gophercloud.ServiceClient, host string) error
 	// action is the request body, identical for every server in one run.
 	action map[string]any
-	// finish runs once a server has left the host, for the step nova requires
-	// afterwards — cold migration's confirm. It returns the Detail to record.
-	// nil when the move is complete on its own.
-	finish func(ctx context.Context, client *gophercloud.ServiceClient, id, status string) (string, error)
+	// planDetail describes any follow-up action for a planned server.
+	planDetail func(status string) string
+	// finish runs after a server leaves the host (cold confirmation or
+	// power recovery). It returns the Detail to record.
+	finish func(ctx context.Context, client *gophercloud.ServiceClient, server *drainResult, status string) (string, error)
 }
 
 // drainResult is one server's outcome, in nova's listing order.
@@ -181,12 +230,12 @@ func runHostDrain(ctx context.Context, client *gophercloud.ServiceClient, o *out
 			return err
 		}
 	}
-	list, err := hostServers(ctx, client, host, f.pinMicroversion)
+	list, err := hostServers(ctx, client, host, f)
 	if err != nil {
 		return err
 	}
 	if len(list) == 0 {
-		return emptyHostResult(ctx, client, host, o, out)
+		return emptyHostResult(ctx, client, host, o, out, f.filtered())
 	}
 	plan := planDrain(list, f.maxServers, mode)
 
@@ -210,15 +259,19 @@ func runHostDrain(ctx context.Context, client *gophercloud.ServiceClient, o *out
 	return pr.summarize(plan, f, mode, host)
 }
 
-// hostServers lists every server nova places on host, across all projects.
+func (f *hostDrainFlags) filtered() bool {
+	return f.name != "" || f.status != "" || f.projectID != ""
+}
+
+// hostServers selects servers on one host before eligibility and --max-servers.
 //
 // The listing is pinned to microversion 2.1 for the same reason serverList is:
 // nova has no field selection and widens /servers/detail as the microversion
 // climbs (2.3 alone adds OS-EXT-SRV-ATTR:user_data), none of which this reads.
 // ID, name and status are 2.1 fields.
-func hostServers(ctx context.Context, client *gophercloud.ServiceClient, host string, pin bool) ([]servers.Server, error) {
+func hostServers(ctx context.Context, client *gophercloud.ServiceClient, host string, f *hostDrainFlags) ([]servers.Server, error) {
 	listClient := client
-	if pin {
+	if f.pinMicroversion {
 		// setMicroversionHeader rewrites the header from client.Microversion on
 		// every request, so the version is lowered on a shallow copy rather than
 		// through RequestOpts (same pattern as floatingIPAction in pkg/openstack/compute).
@@ -228,8 +281,27 @@ func hostServers(ctx context.Context, client *gophercloud.ServiceClient, host st
 	}
 	// host is an admin-only filter, and without all_tenants nova answers with
 	// only the caller's own project's servers — which would silently drain half
-	// a host. computeapi.ListServersOnHost sends both.
-	return computeapi.ListServersOnHost(ctx, listClient, host)
+	// a host. Send both even when selecting a specific project.
+	list, err := computeapi.ListServers(ctx, listClient, servers.ListOpts{
+		Host: host, AllTenants: true, Name: f.name, Status: f.status, TenantID: f.projectID,
+	}, 0)
+	if err != nil {
+		return nil, relabel(err, "listing servers on host %q", host)
+	}
+	// Nova may ignore admin-only filters. Validate the entire selection before
+	// posting anything. Filters and --wait require a visible source host.
+	// Nova's database determines the name regex dialect.
+	for _, s := range list {
+		switch {
+		case s.Host != host && (s.Host != "" || f.filtered() || f.wait):
+			return nil, fmt.Errorf("server %s: expected host %q, got %q", s.ID, host, s.Host)
+		case f.projectID != "" && s.TenantID != f.projectID:
+			return nil, fmt.Errorf("server %s: expected project %q, got %q", s.ID, f.projectID, s.TenantID)
+		case f.status != "" && !strings.EqualFold(s.Status, f.status):
+			return nil, fmt.Errorf("server %s: expected status %q, got %q", s.ID, f.status, s.Status)
+		}
+	}
+	return list, nil
 }
 
 // emptyHostResult decides what "no servers came back" means.
@@ -239,7 +311,7 @@ func hostServers(ctx context.Context, client *gophercloud.ServiceClient, host st
 // never produce — novaclient raises 404 here via its --strict path. So the host
 // is confirmed against os-services before the empty result is accepted.
 func emptyHostResult(ctx context.Context, client *gophercloud.ServiceClient, host string,
-	o *output.Options, out drainOutput,
+	o *output.Options, out drainOutput, filtered bool,
 ) error {
 	if _, found, ok := computeServiceOn(ctx, client, host); ok && !found {
 		return unknownHostError(host)
@@ -247,7 +319,11 @@ func emptyHostResult(ctx context.Context, client *gophercloud.ServiceClient, hos
 	if err := o.WriteList(out.table, drainTable(nil)); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(out.progress, "Host %s has no servers; nothing to move\n", host)
+	what := "servers"
+	if filtered {
+		what = "matching servers"
+	}
+	_, err := fmt.Fprintf(out.progress, "Host %s has no %s; nothing to move\n", host, what)
 	return err
 }
 
@@ -294,6 +370,9 @@ func planDrain(list []servers.Server, maxServers int, mode *drainMode) *drainPla
 			p.results[i].detail = "beyond --max-servers"
 		default:
 			p.results[i].result = drainPlanned
+			if mode.planDetail != nil {
+				p.results[i].detail = mode.planDetail(s.Status)
+			}
 			p.migrate = append(p.migrate, i)
 		}
 	}
@@ -393,14 +472,17 @@ func drainOne(ctx context.Context, client *gophercloud.ServiceClient, host strin
 	if timeout <= 0 {
 		timeout = migratePollTimeout
 	}
-	status, err := awaitServerLeft(ctx, client, ref, r.id, host, r.status, timeout)
+	// Moving and restoring power share the same per-server wait budget.
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	status, err := awaitServerLeft(ctx, client, ref, r.id, host, r.status)
 	if err != nil {
 		return drainFail(pr, ref, err)
 	}
 	detail = "status " + status
 	if mode.finish != nil {
 		pr.began(ref, "finishing")
-		detail, err = mode.finish(ctx, client, r.id, status)
+		detail, err = mode.finish(ctx, client, r, status)
 		if err != nil {
 			return drainFail(pr, ref, err)
 		}
@@ -437,12 +519,7 @@ func drainFail(pr *drainProgress, ref string, err error) (result, detail string)
 // that are already in ERROR, so ERROR is a failure only when the server entered
 // it here — or when it is still in it after reaching the destination, which is
 // a rebuild that did not work.
-func awaitServerLeft(ctx context.Context, client *gophercloud.ServiceClient, ref, id, host, startStatus string,
-	timeout time.Duration,
-) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
+func awaitServerLeft(ctx context.Context, client *gophercloud.ServiceClient, ref, id, host, startStatus string) (string, error) {
 	status, err := computeapi.WaitForServerToLeaveHost(ctx, client, id, host, startStatus, migratePollInterval)
 	if err != nil {
 		return "", relabelMove(err, ref, host, "waiting for server %q to leave host %q", "polling server %q during the move")

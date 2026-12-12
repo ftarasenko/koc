@@ -13,6 +13,8 @@ import (
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/spf13/cobra"
+
+	"github.com/ftarasenko/koc/internal/migration"
 )
 
 // runCaptured is Run with the command's stdout and stderr captured.
@@ -81,6 +83,7 @@ func TestExitStatus(t *testing.T) {
 	}{
 		{"ok", ran, nil, ExitOK},
 		{"failure", ran, errors.New("boom"), ExitFailure},
+		{"partial migration", ran, &migration.PartialError{Count: 1}, 3},
 		{"usage", &cobra.Command{}, errors.New("unknown flag"), ExitUsage},
 		{"unknown verb", ran, fmt.Errorf("x: %w", ErrUnknownCommand), ExitUsage},
 		{"interrupt", ran, context.Canceled, ExitInterrupted},

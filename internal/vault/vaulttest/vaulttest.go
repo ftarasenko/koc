@@ -25,6 +25,10 @@
 //	unknown X-Vault-Namespace                   404 {"errors":["namespace not found"]}
 //	unknown mount                               404 {"errors":["no handler for route \"<path>\". route entry not found."]}
 //	KV v1 mount read through the v2 data/ API   404 {"errors":[]}
+//	PKI <mount>/cert/ca, with or without token  200 data.certificate (PEM)
+//
+// The PKI row comes from a later probe of HashiCorp Vault 2.0.0; the PKI
+// engine is otherwise not modelled.
 //
 // It is a fake, not a Vault: no leases, no token TTLs, no check-and-set, and a
 // policy is a set of capabilities over the whole server rather than per path.
@@ -78,7 +82,8 @@ type Server struct {
 
 	mu         sync.Mutex
 	namespaces map[string]bool
-	mounts     map[string]int // mount name → KV version (1 or 2)
+	mounts     map[string]int    // mount name → KV version (1 or 2)
+	pki        map[string]string // PKI mount name → its CA certificate (PEM)
 	secrets    map[string]*secret
 	roles      map[string]appRole // role_id → role
 	tokens     map[string]token
@@ -103,9 +108,10 @@ type secret struct {
 }
 
 type version struct {
-	data    map[string]any
-	created time.Time
-	deleted time.Time
+	data      map[string]any
+	created   time.Time
+	deleted   time.Time
+	destroyed bool
 }
 
 // Option configures a Server.
@@ -120,6 +126,11 @@ func WithKVv2Mount(name string) Option {
 // WithKVv1Mount adds a KV v1 mount, which the v2 data/metadata API cannot read.
 func WithKVv1Mount(name string) Option {
 	return func(s *Server) { s.mounts[strings.Trim(name, "/")] = 1 }
+}
+
+// WithPKIMount adds a PKI secrets engine mount whose CA certificate is caPEM.
+func WithPKIMount(name, caPEM string) Option {
+	return func(s *Server) { s.pki[strings.Trim(name, "/")] = caPEM }
 }
 
 // WithNamespace adds a namespace next to the root one. Every mount exists in
@@ -141,6 +152,7 @@ func New(t testing.TB, opts ...Option) *Server {
 		approlePath: "approle",
 		namespaces:  map[string]bool{"": true},
 		mounts:      map[string]int{"secret_v2": 2},
+		pki:         map[string]string{},
 		secrets:     map[string]*secret{},
 		roles:       map[string]appRole{},
 		tokens:      map[string]token{},
@@ -192,6 +204,17 @@ func (s *Server) SoftDelete(namespace, mount, path string) {
 	defer s.mu.Unlock()
 	if sec := s.secrets[key(namespace, mount, path)]; sec != nil && len(sec.versions) > 0 {
 		sec.versions[len(sec.versions)-1].deleted = time.Now().UTC()
+	}
+}
+
+// Destroy removes the latest version's data while retaining its metadata.
+func (s *Server) Destroy(namespace, mount, path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sec := s.secrets[key(namespace, mount, path)]; sec != nil && len(sec.versions) > 0 {
+		v := &sec.versions[len(sec.versions)-1]
+		v.destroyed = true
+		v.data = nil
 	}
 }
 
@@ -259,6 +282,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if rest == "auth/"+s.approlePath+"/login" && r.Method == http.MethodPost {
 		s.login(w, r, ns)
+		return
+	}
+	if mount, ok := strings.CutSuffix(rest, "/cert/ca"); ok && r.Method == http.MethodGet && s.pki[mount] != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{
+			"certificate": s.pki[mount], "revocation_time": 0, "revocation_time_rfc3339": "",
+		}})
 		return
 	}
 
@@ -358,7 +387,7 @@ func versionMeta(v version, n int) map[string]any {
 		"created_time":    v.created.Format(time.RFC3339Nano),
 		"custom_metadata": nil,
 		"deletion_time":   deleted,
-		"destroyed":       false,
+		"destroyed":       v.destroyed,
 		"version":         n,
 	}
 }
@@ -379,7 +408,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, k string) {
 		n = v
 	}
 	v := sec.versions[n-1]
-	if !v.deleted.IsZero() {
+	if !v.deleted.IsZero() || v.destroyed {
 		// A deleted version is a 404 that still carries its metadata.
 		writeJSON(w, http.StatusNotFound, map[string]any{"data": map[string]any{"data": nil, "metadata": versionMeta(v, n)}})
 		return
@@ -389,11 +418,24 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, k string) {
 
 func (s *Server) write(w http.ResponseWriter, r *http.Request, k string) {
 	var body struct {
-		Data map[string]any `json:"data"`
+		Data    map[string]any `json:"data"`
+		Options struct {
+			CAS *int `json:"cas"`
+		} `json:"options"`
 	}
 	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err := json.Unmarshal(raw, &body); err != nil || body.Data == nil {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&body); err != nil || body.Data == nil {
 		writeErrors(w, http.StatusBadRequest, "no data provided")
+		return
+	}
+	current := 0
+	if sec := s.secrets[k]; sec != nil {
+		current = len(sec.versions)
+	}
+	if body.Options.CAS != nil && *body.Options.CAS != current {
+		writeErrors(w, http.StatusBadRequest, "check-and-set parameter did not match the current version")
 		return
 	}
 	ns, rest, _ := strings.Cut(k, "\x00")

@@ -3,7 +3,7 @@
 How much of the upstream OpenStack CLI surface `koc` implements, measured against
 primary sources rather than documentation.
 
-**Snapshot:** 2026-11-30 · `koc` @ this commit (base `c4f8c37`) · 758 leaf
+**Snapshot:** 2026-12-11 · `koc` @ this commit (base `e761033`) · 761 leaf
 commands (visible tree; 2 more are hidden duplicates).
 
 **Keep this file current** — see "Updating this document" below. Any commit that
@@ -29,8 +29,8 @@ PyPI is the source of record.
 
 ## Headline
 
-**698 of 968 in-scope upstream commands (72%).** Of `koc`'s 758 leaf commands,
-698 are upstream-equivalent and 60 are koc-native.
+**698 of 968 in-scope upstream commands (72%).** Of `koc`'s 761 leaf commands,
+698 are upstream-equivalent and 63 are koc-native.
 
 `python-barbicanclient` became a baseline with the key-manager pass, which
 implemented 21 of its 23 commands — every one a supported cloud can answer —
@@ -582,13 +582,16 @@ them in line with `network`.
 
 ## koc-native commands
 
-No upstream equivalent, by design — **60 leaves**, itemised so the total
-reconciles with the headline (758 = 698 + 60):
+No upstream equivalent, by design — **63 leaves**, itemised so the total
+reconciles with the headline (761 = 698 + 63):
 
 | Count | Commands | Why it has no upstream equivalent |
 | --- | --- | --- |
 | 21 | `koc keyvrm …` — `app-config` ×2, `availability-zone` ×2, `event` ×4, `host-aggregate-config` ×7 (with `interface-monitoring show/set`), `monitoring` ×1, `recommendation` ×5 | in-house KeyVRM catalog service; no gophercloud package and no OSC plugin |
 | 6 | `koc vault kv list/get/copy/export/decrypt/import` | Vault is not an OpenStack service; `copy` fills a gap in the Vault CLI itself; `export` and `import` move a deployment's secrets between releases |
+| 1 | `koc vault region adopt` | Vault is not an OpenStack service. After `kv copy` has moved a region's secrets to another LCM, points its GitLab and Nexus passwords at that LCM's service accounts and drops the certificates another LCM's PKI issued, so the setup job reissues them |
+| 1 | `koc gitlab project migrate` | GitLab is not an OpenStack service. Moves an LCM region repository with its CI settings between GitLab instances too far apart in version for GitLab's own file export/import, which accepts exports at most two minor versions old. Ref updates are atomic, forced branches use explicit leases; existing variables and member access require `--overwrite-variables` / `--overwrite-members` to replace. Verification includes supported project settings and exact schedule inputs; hidden variable values remain incomplete (exit 3). Protection replacements use PATCH with readback; CE instances that ignore role updates retain protection and report a gap requiring manual reconciliation |
+| 1 | `koc netbox migrate` | NetBox is not an OpenStack service. Moves an LCM installation's NetBox objects and their relations into another NetBox by natural keys, across versions (4.3.5 → 4.6.0 verified in one lab run); `--dry-run` shows the plan, `--verify` checks the result, and a rerun resumes after a failure. Existing-object updates require server ETags and use `If-Match` (NetBox 4.6); older destinations without this protection are refused. Reused snapshots enforce directory/file modes `0700` / `0600` |
 | 15 | `koc s3 bucket list/create/delete/show/set`, `koc s3 object list/show/delete`, `koc s3 du`, `koc s3 download/upload`, `koc s3 copy/move`, `koc s3 presign`, `koc s3 sync` | S3 is not an OpenStack service. Upstream's object-store commands speak **Swift**, which is a different API and is counted separately as not targeted (`openstack.object_store.v1`, 0/17); these talk to the LCM cluster's Garage, which holds GitLab's object storage and the `backup-db` pipeline's MariaDB dumps |
 | 2 | `koc dns pool list/show` | designate's API and its Python SDK both expose `/v2/pools`, but `python-designateclient` registers no `openstack` command for it. Reads only — pool *writes* are a `designate-manage`/config operation on the servers |
 | 2 | `koc server add/remove server-group` | KeyStack dynamic server groups |
@@ -662,7 +665,7 @@ The tables are derived, not hand-maintained. To re-derive after a version bump
 or a batch of new commands:
 
 ```sh
-# 1. koc's own command tree (758 leaf commands at the snapshot above)
+# 1. koc's own command tree (761 leaf commands at the snapshot above)
 make build
 # Walk `--help` recursively. Count a command when it is *runnable*, not merely when
 # it is childless: `koc image import <image>` is a verb that also parents `koc image
@@ -692,7 +695,7 @@ Then **check the arithmetic**, because that is the only thing that makes these
 tables worth reading. Three identities must hold at every snapshot:
 
 1. every raw row numerator summed = the headline numerator (698);
-2. leaf commands = headline numerator + koc-native (758 = 698 + 60);
+2. leaf commands = headline numerator + koc-native (761 = 698 + 63);
 3. every raw row denominator summed = 1027, and minus what is not targeted
    (swift 17 + manila 40 + barbican's `ca` 2) = the in-scope denominator (968).
 

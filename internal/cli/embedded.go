@@ -66,6 +66,8 @@ type flagRefusal struct {
 var embeddedCommandRefusals = []commandRefusal{
 	{path: "vault", reason: RefusedCommand, msg: "koc vault is not available in the console terminal"},
 	{path: "s3", reason: RefusedCommand, msg: "koc s3 is not available in the console terminal"},
+	{path: "gitlab", reason: RefusedCommand, msg: "koc gitlab is not available in the console terminal"},
+	{path: "netbox", reason: RefusedCommand, msg: "koc netbox is not available in the console terminal"},
 	// Uploads image data from a local file or standard input.
 	{path: "image stage", reason: RefusedFile, msg: msgFiles},
 	// Writes image data to a file, or raw bytes to the terminal.

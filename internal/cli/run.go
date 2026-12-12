@@ -12,6 +12,7 @@ import (
 	"github.com/ftarasenko/koc/internal/auth"
 	"github.com/ftarasenko/koc/internal/cli/resolve"
 	"github.com/ftarasenko/koc/internal/cli/shell"
+	"github.com/ftarasenko/koc/internal/migration"
 )
 
 // RequestIDAnnotation is the root-command annotation that carries the
@@ -23,6 +24,7 @@ const (
 	ExitOK          = 0
 	ExitFailure     = 1
 	ExitUsage       = 2
+	ExitPartial     = 3
 	ExitInterrupted = 130 // 128 + SIGINT's signal number 2
 )
 
@@ -98,6 +100,8 @@ func exitStatus(cmd *cobra.Command, err error, color bool) (int, string) {
 		return ExitOK, ""
 	case errors.Is(err, context.Canceled):
 		return ExitInterrupted, prefix + strings.TrimPrefix(interruptMessage(err), "koc: ")
+	case errors.Is(err, migration.ErrPartial):
+		return ExitPartial, prefix + err.Error()
 	case isUsageError(cmd, err):
 		// cobra rejected the invocation itself — unknown flag, wrong argument
 		// count, or an unknown noun/verb — the same class of error cliff/OSC

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,44 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("netbox %s %s: HTTP %d", e.Method, trimQuery(e.Path), e.Status)
+}
+
+var validationField = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+var sensitiveValidation = regexp.MustCompile(`(?i)(token|secret|password|credential|private.key|authorization|bearer|://|signature|api.key|[a-zA-Z0-9_+/=-]{32,})`)
+
+func writeFailure(err error) string {
+	var api *APIError
+	if !errors.As(err, &api) || api.Status != http.StatusBadRequest {
+		return err.Error()
+	}
+	var fields map[string]any
+	if json.Unmarshal([]byte(api.Message), &fields) != nil {
+		return err.Error()
+	}
+	var details []string
+	for _, field := range slices.Sorted(maps.Keys(fields)) {
+		if !validationField.MatchString(field) || sensitiveValidation.MatchString(field) {
+			continue
+		}
+		messages, _ := fields[field].([]any)
+		for _, raw := range messages {
+			msg, ok := raw.(string)
+			if !ok || len(msg) > 240 || sensitiveValidation.MatchString(msg) || strings.ContainsAny(msg, "\r\n\t\x1b") {
+				continue
+			}
+			details = append(details, field+": "+msg)
+			if len(details) == 3 {
+				break
+			}
+		}
+		if len(details) == 3 {
+			break
+		}
+	}
+	if len(details) == 0 {
+		return err.Error()
+	}
+	return err.Error() + ": " + strings.Join(details, "; ")
 }
 
 type requestError struct {
@@ -229,8 +268,8 @@ func errorMessage(data []byte) string {
 		return e.Detail
 	}
 	s := strings.TrimSpace(string(data))
-	if len(s) > 300 {
-		s = s[:300] + "..."
+	if len(s) > 4096 {
+		return ""
 	}
 	return s
 }

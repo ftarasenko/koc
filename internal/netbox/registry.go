@@ -84,6 +84,11 @@ var skipped = map[string]string{ //nolint:gosec // G101: endpoint names and reas
 // dropped fields are not compared or written: they name source users or
 // source-only machinery.
 var dropped = map[string][]string{
+	"ipam/asns":                      {"sites"},
+	"dcim/rear-ports":                {"front_ports"},
+	"dcim/rear-port-templates":       {"front_ports"},
+	"extras/config-context-profiles": {"data_source"},
+	"dcim/modules":                   {"adopt_components", "replicate_components"},
 	// Reverse sides of relations the other model carries.
 	"circuits/circuits":       {"assignments"},
 	"circuits/providers":      {"accounts"},
@@ -161,6 +166,12 @@ var (
 
 // keys are natural keys, after NetBox's unique constraints where they exist.
 var keys = map[string][]string{
+	"dcim/cable-bundles":                    byName,
+	"dcim/rack-groups":                      bySlug,
+	"extras/config-context-profiles":        byName,
+	"users/owner-groups":                    byName,
+	"users/owners":                          byName,
+	"virtualization/virtual-machine-types":  bySlug,
 	"circuits/circuit-group-assignments":    {"!group", "!member"},
 	"circuits/circuit-groups":               bySlug,
 	"circuits/circuit-terminations":         {"!circuit", "!term_side"},
@@ -280,6 +291,7 @@ var readOnly = map[string]bool{
 	"core/background-queues": true, "core/background-tasks": true, "core/background-workers": true,
 	"core/data-files": true, "core/jobs": true, "core/object-changes": true, "core/object-types": true,
 	"dcim/connected-device": true, "extras/dashboard": true, "extras/object-types": true,
+	"extras/scripts/upload": true, "dcim/cable-terminations": true,
 	"extras/scripts": true, "extras/tagged-objects": true, "users/config": true, "plugins/installed-plugins": true,
 }
 
@@ -300,30 +312,38 @@ func (r *Registry) ByContentType(ct string) *Model { return r.byCT[ct] }
 // Known reports whether endpoint is in the registry or holds no data.
 func (r *Registry) Known(endpoint string) bool { return r.byEP[endpoint] != nil || readOnly[endpoint] }
 
+func modelFields(ep string, fields []Field) []Field {
+	out := make([]Field, 0, len(fields))
+	for _, f := range fields {
+		if slices.Contains(dropped[ep], f.Name) {
+			continue
+		}
+		if t, ok := refFixes[ep][f.Name]; ok {
+			f.Kind, f.Target = kindRef, t
+		}
+		if slices.Contains(files[ep], f.Name) {
+			f.Kind = kindFile
+		}
+		if f.Name == "rear_ports" {
+			f.Kind, f.Target = kindRearPorts, strings.Replace(ep, "front-", "rear-", 1)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 // NewRegistry builds the registry for a source of NetBox major.minor version.
 func NewRegistry(version string) (*Registry, error) {
-	if version != generatedVersion {
-		return nil, fmt.Errorf("source NetBox %s is not supported: the model registry is for %s", version, generatedVersion)
+	models := generated
+	if atLeast46(version) {
+		models = generated46
+	} else if version != generatedVersion {
+		return nil, fmt.Errorf("source NetBox %s is not supported: expected %s or 4.6 and newer", version, generatedVersion)
 	}
 	r := &Registry{Version: version, byEP: map[string]*Model{}, byCT: map[string]*Model{}}
-	for ep, g := range generated {
+	for ep, g := range models {
 		m := &Model{Endpoint: ep, ContentType: g.ContentType, Skip: skipped[ep], Query: queries[ep], Deferred: map[string]bool{}}
-		drop := map[string]bool{}
-		for _, f := range dropped[ep] {
-			drop[f] = true
-		}
-		for _, f := range g.Fields {
-			if drop[f.Name] {
-				continue
-			}
-			if t, ok := refFixes[ep][f.Name]; ok {
-				f.Kind, f.Target = kindRef, t
-			}
-			if slices.Contains(files[ep], f.Name) {
-				f.Kind = kindFile
-			}
-			m.Fields = append(m.Fields, f)
-		}
+		m.Fields = modelFields(ep, g.Fields)
 		for _, f := range deferred[ep] {
 			m.Deferred[f] = true
 		}
@@ -354,7 +374,7 @@ func (r *Registry) deps(m *Model) []string {
 			continue
 		}
 		switch f.Kind {
-		case kindRef, kindRefList:
+		case kindRef, kindRefList, kindRearPorts:
 			set[f.Target] = true
 		case kindGeneric, kindGenericList:
 			for _, t := range genericTargets[m.Endpoint][f.Name] {

@@ -68,11 +68,59 @@ func (m *migration) variables(ctx context.Context) error {
 			have[varName(v)] = v
 		}
 	}
+	if err := m.inheritedVariables(ctx, src, have); err != nil {
+		return err
+	}
 	for _, v := range src {
 		existing, exists := have[varName(v)]
 		if err := m.syncVariable(ctx, v, existing, exists); err != nil {
 			return fmt.Errorf("variable %s: %w", varName(v), err)
 		}
+	}
+	return nil
+}
+
+func (m *migration) inheritedVariables(ctx context.Context, src []gitlab.Variable, have map[string]gitlab.Variable) error {
+	inherited, missing, err := m.env.src.InheritedKeys(ctx, m.opts.namespace)
+	if err != nil {
+		return fmt.Errorf("source inherited variables: %w", err)
+	}
+	for _, path := range missing {
+		m.gap("inherited variables", path, "cannot inspect source variable keys")
+	}
+	if len(inherited) == 0 {
+		return nil
+	}
+	dest, missing, err := m.env.dst.InheritedKeys(ctx, m.opts.dstNamespace)
+	if err != nil {
+		return fmt.Errorf("destination inherited variables: %w", err)
+	}
+	for _, path := range missing {
+		m.gap("inherited variables", path, "cannot inspect destination variable keys")
+	}
+	visible := map[string]bool{}
+	for name := range have {
+		visible[name] = true
+	}
+	for _, v := range src {
+		visible[varName(v)] = true
+	}
+	for _, v := range dest {
+		visible[varName(gitlab.Variable{Key: v.Key, EnvironmentScope: v.EnvironmentScope})] = true
+	}
+	gaps := map[string]bool{}
+	for _, v := range inherited {
+		name := varName(gitlab.Variable{Key: v.Key, EnvironmentScope: v.EnvironmentScope})
+		if !visible[name] && !visible[v.Key] {
+			gaps[name] = true
+		}
+	}
+	for _, name := range sortedKeys(gaps) {
+		detail := "missing on destination"
+		if len(missing) > 0 {
+			detail = "cannot confirm visibility on destination"
+		}
+		m.gap("inherited variable", name, detail)
 	}
 	return nil
 }
@@ -271,6 +319,7 @@ func (m *migration) matchSchedules(ctx context.Context, src []gitlab.Schedule, h
 			continue
 		}
 		m.row("schedule", s.Description+" ("+s.Cron+")", "up to date", "")
+		m.mapIDs(len(m.rows)-1, s.ID, matches[i].ID)
 		have[k] = slices.Delete(matches, i, i+1)
 	}
 	for _, k := range sortedKeys(pending) {
@@ -278,6 +327,7 @@ func (m *migration) matchSchedules(ctx context.Context, src []gitlab.Schedule, h
 		for _, s := range group {
 			if len(matches) > 0 && (len(group) > 1 || len(matches) > 1) {
 				m.gap("schedule", s.Description, "ambiguous destination schedules")
+				m.mapIDs(len(m.rows)-1, s.ID, 0)
 				continue
 			}
 			var d gitlab.Schedule
@@ -307,9 +357,11 @@ func (m *migration) syncSchedule(ctx context.Context, s, existing gitlab.Schedul
 		if exists {
 			err = m.env.dst.UpdateSchedule(ctx, m.dstID(), s, existing, active)
 		} else {
-			err = m.env.dst.CreateSchedule(ctx, m.dstID(), s, active)
+			existing.ID, err = m.env.dst.CreateSchedule(ctx, m.dstID(), s, active)
 		}
 		if err != nil {
+			m.row("schedule", name, "failed", "schedule synchronization incomplete")
+			m.mapIDs(len(m.rows)-1, s.ID, existing.ID)
 			return fmt.Errorf("pipeline schedule %q: %w", s.Description, err)
 		}
 	}
@@ -322,6 +374,7 @@ func (m *migration) syncSchedule(ctx context.Context, s, existing gitlab.Schedul
 		detail += "; owner is the destination token's user"
 	}
 	m.row("schedule", name, m.act(verb), detail)
+	m.mapIDs(len(m.rows)-1, s.ID, existing.ID)
 	return nil
 }
 

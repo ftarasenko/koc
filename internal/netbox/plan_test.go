@@ -54,7 +54,7 @@ func region(offset int, mtu string) *side {
 
 func plan(t *testing.T, srcV, dstV string, src, dst Snapshot) *Plan {
 	t.Helper()
-	reg, err := NewRegistry("4.3")
+	reg, err := NewRegistry(majorMinor(srcV))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +155,10 @@ func TestPlanFrontPortRule(t *testing.T) {
 		s.add("dcim/front-ports", fp)
 		return s
 	}
+	same := actions(plan(t, "4.6.0", "4.6.0", build(0, true, "2").snap, build(100, true, "2").snap))
+	if c := same["dcim/front-ports node-1 / F1"]; c.Action != ActionSame {
+		t.Errorf("modern front port: %+v", c)
+	}
 	got := actions(plan(t, "4.3.5", "4.6.0", build(0, false, "2").snap, build(100, true, "2").snap))
 	if c := got["dcim/front-ports node-1 / F1"]; c.Action != ActionSame {
 		t.Errorf("front port: %+v; want up to date", c)
@@ -174,6 +178,11 @@ func TestCheckVersions(t *testing.T) {
 		{"4.3.5", "4.6.0", true},
 		{"4.3.5", "4.5.2", false},
 		{"4.6.0", "4.3.5", false},
+		{"4.6.0", "4.6.0", true},
+		{"4.6.2", "4.6.0", true},
+		{"4.7.0", "4.6.0", true},
+		{"4.3.5", "4.7.0", true},
+		{"4.6.0", "4.7.0", true},
 		{"4.2.9", "4.3.5", false},
 	} {
 		if err := CheckVersions(tc.src, tc.dst); (err == nil) != tc.ok {

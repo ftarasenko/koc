@@ -50,6 +50,8 @@ type Server struct {
 	// Requests counts calls by "METHOD path-pattern", for asserting what was written.
 	Requests              map[string]int
 	FailScheduleVariables int
+	GroupVariables        map[string][]gitlab.Variable
+	InstanceVariables     []gitlab.Variable
 }
 
 // Project is a fake project and everything hanging off it.

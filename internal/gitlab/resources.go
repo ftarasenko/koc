@@ -202,6 +202,39 @@ func (c *Client) RefExists(ctx context.Context, project, ref string) (bool, erro
 	return false, nil
 }
 
+// VariableKey excludes values from inherited CI variable inventories.
+type VariableKey struct {
+	Key              string `json:"key"`
+	EnvironmentScope string `json:"environment_scope"`
+}
+
+// InheritedKeys reads instance variables and every ancestor group of a namespace.
+func (c *Client) InheritedKeys(ctx context.Context, namespace string) ([]VariableKey, []string, error) {
+	paths := []string{"admin/ci/variables"}
+	for namespace != "" {
+		paths = append(paths, "groups/"+PathID(namespace)+"/variables")
+		i := strings.LastIndexByte(namespace, '/')
+		if i < 0 {
+			break
+		}
+		namespace = namespace[:i]
+	}
+	var keys []VariableKey
+	var unavailable []string
+	for _, path := range paths {
+		items, err := listAll[VariableKey](ctx, c, path)
+		if IsStatus(err, http.StatusForbidden) || IsNotFound(err) || IsStatus(err, http.StatusUnauthorized) {
+			unavailable = append(unavailable, path)
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		keys = append(keys, items...)
+	}
+	return keys, unavailable, nil
+}
+
 // Variables lists a project's CI/CD variables.
 func (c *Client) Variables(ctx context.Context, pid int) ([]Variable, error) {
 	return listAll[Variable](ctx, c, projectPath(pid, "variables"))
@@ -355,7 +388,7 @@ func (c *Client) Schedules(ctx context.Context, pid int) ([]Schedule, error) {
 
 // CreateSchedule creates a schedule and its variables. It is created inactive
 // unless active is set: its owner is the token's user, not the original owner.
-func (c *Client) CreateSchedule(ctx context.Context, pid int, s Schedule, active bool) error {
+func (c *Client) CreateSchedule(ctx context.Context, pid int, s Schedule, active bool) (int, error) {
 	// An interrupted variable copy must not leave an active, incomplete schedule.
 	body := map[string]any{
 		"description": s.Description,
@@ -371,9 +404,12 @@ func (c *Client) CreateSchedule(ctx context.Context, pid int, s Schedule, active
 	}
 	var created Schedule
 	if _, err := c.do(ctx, http.MethodPost, projectPath(pid, "pipeline_schedules"), body, &created); err != nil {
-		return err
+		return 0, err
 	}
-	return c.UpdateSchedule(ctx, pid, s, created, active)
+	if created.ID <= 0 {
+		return 0, errors.New("GitLab returned no schedule ID")
+	}
+	return created.ID, c.UpdateSchedule(ctx, pid, s, created, active)
 }
 
 // DeployKeys lists the deploy keys enabled on a project.

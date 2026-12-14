@@ -28,6 +28,9 @@ func (p *planner) matcher(m *Model, src, dst []Object) *modelMatcher {
 			x.byKey[k] = append(x.byKey[k], o)
 		}
 	}
+	if m.Endpoint == "ipam/ip-addresses" {
+		x.matchUnassignedIPs(src, dst)
+	}
 	for _, o := range src {
 		if k, ok := p.src.key(m, o); ok {
 			x.sourceCounts[k]++
@@ -38,6 +41,41 @@ func (p *planner) matcher(m *Model, src, dst []Object) *modelMatcher {
 		}
 	}
 	return x
+}
+
+func (x *modelMatcher) matchUnassignedIPs(src, dst []Object) {
+	scope := *x.model
+	scope.Key = []string{"vrf", "!address", "tenant"}
+	count := map[string]int{}
+	available := map[string][]Object{}
+	for _, o := range src {
+		if k, ok := x.p.src.key(&scope, o); ok {
+			count[k]++
+		}
+	}
+	for _, o := range dst {
+		if !isEmpty(o["assigned_object_type"]) || !isEmpty(o["assigned_object_id"]) {
+			continue
+		}
+		if k, ok := x.p.dst.key(&scope, o); ok {
+			available[k] = append(available[k], o)
+		}
+	}
+	for _, o := range src {
+		if isEmpty(o["assigned_object_type"]) || isEmpty(o["assigned_object_id"]) {
+			continue
+		}
+		full, ok := x.p.src.key(x.model, o)
+		if !ok || len(x.byKey[full]) != 0 {
+			continue
+		}
+		key, _ := x.p.src.key(&scope, o)
+		if count[key] == 1 {
+			x.byKey[full] = available[key]
+		} else if len(available[key]) > 0 {
+			x.p.unresolved[x.model.Endpoint+"#"+idString(o["id"])] = "multiple source addresses could claim the same unassigned IP"
+		}
+	}
 }
 
 func (x *modelMatcher) decide(o Object, fields []Field) decision {

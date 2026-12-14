@@ -25,6 +25,10 @@ func (s *Server) count(r *http.Request, pattern string) { s.Requests[r.Method+" 
 func (s *Server) api(w http.ResponseWriter, r *http.Request, rest string) {
 	seg := strings.Split(rest, "/")
 	switch {
+	case rest == "admin/ci/variables" && r.Method == http.MethodGet:
+		page(w, r, s.InstanceVariables)
+	case len(seg) == 3 && seg[0] == "groups" && seg[2] == "variables" && r.Method == http.MethodGet:
+		page(w, r, s.GroupVariables[unescape(seg[1])])
 	case rest == "version":
 		writeJSON(w, http.StatusOK, map[string]any{"version": s.Version, "revision": "fake"})
 	case rest == "users" && r.Method == http.MethodGet:

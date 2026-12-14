@@ -121,3 +121,26 @@ func TestSameKey(t *testing.T) {
 		t.Error("SameKey compares type and material only")
 	}
 }
+
+func TestInheritedKeysAccessAndPagination(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/api/v4/admin/ci/variables":
+			w.WriteHeader(http.StatusForbidden)
+		case "/api/v4/groups/top%2Fchild/variables":
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v4/groups/top/variables":
+			page := r.URL.Query().Get("page")
+			if page == "1" {
+				w.Header().Set("X-Next-Page", "2")
+			}
+			_ = json.NewEncoder(w).Encode([]Variable{{Key: "KEY_" + page, EnvironmentScope: "production"}})
+		default:
+			t.Errorf("unexpected path %s", r.URL.EscapedPath())
+		}
+	})
+	keys, missing, err := c.InheritedKeys(t.Context(), "top/child")
+	if err != nil || len(missing) != 2 || len(keys) != 2 || keys[1].Key != "KEY_2" || keys[1].EnvironmentScope != "production" {
+		t.Fatalf("keys=%v inaccessible=%v err=%v", keys, missing, err)
+	}
+}

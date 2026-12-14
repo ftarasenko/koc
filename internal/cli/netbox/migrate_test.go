@@ -250,3 +250,32 @@ func TestSnapshotDoesNotFollowSymlinks(t *testing.T) {
 		})
 	}
 }
+
+func TestModernSourceAssignsExistingIP(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.6.0"), netboxtest.New(t, "4.6.0")
+	seed(src, "1500")
+	group := src.Add("dcim/rack-groups", netbox.Object{"name": "Lab", "slug": "lab"})
+	src.Add("dcim/racks", netbox.Object{"name": "Rack", "site": netboxtest.Ref(src.Objects("dcim/sites")[0]), "group": netboxtest.Ref(group)})
+	ip := src.Add("ipam/ip-addresses", netbox.Object{"address": "192.0.2.10/24"})
+	if _, err := run(t, src, dst, migrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	original := dst.Objects("ipam/ip-addresses")[0]["id"]
+	ip["assigned_object_type"] = "dcim.interface"
+	ip["assigned_object_id"] = src.Objects("dcim/interfaces")[0]["id"]
+	before := dst.Requests[http.MethodPost]
+	rows, err := run(t, src, dst, migrateOptions{dryRun: true, objects: true})
+	if err != nil || len(rows) != 1 || rows[0]["Action"] != "update" {
+		t.Fatalf("plan=%v err=%v", rows, err)
+	}
+	if _, err := run(t, src, dst, migrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got := dst.Objects("ipam/ip-addresses")
+	if len(got) != 1 || got[0]["id"] != original || got[0]["assigned_object_id"] != dst.Objects("dcim/interfaces")[0]["id"] || dst.Requests[http.MethodPost] != before {
+		t.Fatalf("unexpected address: %v", got)
+	}
+	if rows, err := run(t, src, dst, migrateOptions{verify: true}); err != nil || len(rows) != 0 {
+		t.Fatalf("verify=%v err=%v", rows, err)
+	}
+}

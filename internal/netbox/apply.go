@@ -47,8 +47,8 @@ func Apply(ctx context.Context, reg *Registry, srcC, dstC *Client, srcVersion, d
 	if err != nil {
 		return nil, err
 	}
-	if majorMinor(dstVersion) != "4.6" {
-		return nil, fmt.Errorf("NetBox %s lacks ETag protection; apply requires NetBox 4.6", dstVersion)
+	if !atLeast46(dstVersion) {
+		return nil, fmt.Errorf("NetBox %s lacks ETag protection; apply requires NetBox 4.6 or newer", dstVersion)
 	}
 	a := &applier{srcC: srcC, dstC: dstC, fields: map[string][]Field{}, dstRules: map[string]rule{},
 		dstSnap: Snapshot{}, expected: map[string]string{}, ids: map[string]string{}, changes: map[string]*Change{}}
@@ -176,7 +176,7 @@ func (a *applier) place(ctx context.Context, m *Model, fields []Field, matcher *
 			matcher.added(d.Key, created)
 		}
 		if err != nil {
-			a.record(m, o, ActionFailed, err.Error())
+			a.record(m, o, ActionFailed, writeFailure(err))
 			return
 		}
 		a.record(m, o, ActionCreated, "")
@@ -286,7 +286,7 @@ func (a *applier) update(ctx context.Context, m *Model, fields []Field, o, d Obj
 	}
 	ctx, err := a.dstC.unchangedContext(ctx, m.Endpoint, d)
 	if err != nil {
-		a.record(m, o, ActionFailed, err.Error())
+		a.record(m, o, ActionFailed, writeFailure(err))
 		return
 	}
 	body, err := a.body(m, o, diff, false, lenient)
@@ -308,7 +308,7 @@ func (a *applier) update(ctx context.Context, m *Model, fields []Field, o, d Obj
 		a.dst.byID[m.Endpoint][idString(got["id"])] = got
 	}
 	if err != nil {
-		a.record(m, o, ActionFailed, err.Error())
+		a.record(m, o, ActionFailed, writeFailure(err))
 		return
 	}
 	a.record(m, o, ActionUpdated, strings.Join(diff, ", "))

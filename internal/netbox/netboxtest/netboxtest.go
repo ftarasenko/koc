@@ -47,7 +47,11 @@ type Server struct {
 // New starts a fake answering as NetBox version; it stops with the test.
 func New(t testing.TB, version string) *Server {
 	t.Helper()
-	reg, err := netbox.NewRegistry("4.3")
+	v := "4.3"
+	if netbox.CheckVersions("4.6", version) == nil {
+		v = "4.6"
+	}
+	reg, err := netbox.NewRegistry(v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +141,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not found."})
 			return
 		}
-		if strings.HasPrefix(s.Version, "4.6.") {
+		if s.reg.Version != "4.3" {
 			w.Header().Set("ETag", fmt.Sprintf(`W/"%v"`, o["last_updated"]))
 		}
 		writeJSON(w, http.StatusOK, o)
@@ -161,7 +165,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 // listing is the API root (app "") or one app's endpoints: every endpoint the
 // registry knows, so the source passes the preflight.
 func (s *Server) listing(app string) map[string]string {
-	reg, _ := netbox.NewRegistry("4.3")
+	reg := s.reg
 	out := map[string]string{}
 	for _, m := range reg.Models {
 		a, ep, _ := strings.Cut(m.Endpoint, "/")

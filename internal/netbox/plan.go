@@ -66,10 +66,10 @@ type rule struct {
 // rulesFor returns the rules from source to destination major.minor, or an
 // error when the pair has not been verified.
 func rulesFor(src, dst string) ([]rule, error) {
-	if src == dst {
+	if src == dst || (atLeast46(src) && atLeast46(dst)) {
 		return nil, nil
 	}
-	if src == "4.3" && dst == "4.6" {
+	if src == "4.3" && atLeast46(dst) {
 		return []rule{
 			frontPortRule("dcim/front-ports", "dcim/rear-ports"),
 			frontPortRule("dcim/front-port-templates", "dcim/rear-port-templates"),
@@ -78,14 +78,15 @@ func rulesFor(src, dst string) ([]rule, error) {
 	return nil, fmt.Errorf("moving NetBox %s data to %s has no verified conversion rules", src, dst)
 }
 
-// CheckVersions refuses a pair koc cannot move: an older destination, a
-// source outside the registry, or a pair without verified rules.
+func atLeast46(version string) bool { return compareVersions(version, generatedVersion46) >= 0 }
+
+// CheckVersions validates the source registry and conversion path.
 func CheckVersions(src, dst string) error {
-	if compareVersions(src, dst) > 0 {
+	if !atLeast46(dst) && compareVersions(src, dst) > 0 {
 		return fmt.Errorf("destination NetBox %s is older than the source %s", dst, src)
 	}
-	if majorMinor(src) != generatedVersion {
-		return fmt.Errorf("source NetBox %s is not supported: the model registry is for %s", src, generatedVersion)
+	if majorMinor(src) != generatedVersion && !atLeast46(src) {
+		return fmt.Errorf("source NetBox %s is not supported: expected %s or 4.6 and newer", src, generatedVersion)
 	}
 	_, err := rulesFor(majorMinor(src), majorMinor(dst))
 	return err

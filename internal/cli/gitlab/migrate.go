@@ -59,6 +59,16 @@ values cannot be verified and count as incomplete work (exit 3).
 Pipeline schedules are created inactive: their owner becomes the destination
 token's user. Pass --activate-schedules to keep the active ones active.
 
+Inherited group and instance variables are checked by key and environment
+scope. Missing keys and inventories the token cannot read count as incomplete.
+Pipeline triggers and the CI job token allowlist must be recreated manually.
+Use each GitLab instance's external URL: clone and LFS repository URLs must
+match the configured scheme and host, including the port.
+
+With -f json, project and schedule rows include SourceID and DestinationID.
+A null destination ID means no mapping is available. Update external consumers
+of schedule IDs after migration. Verification still prints differences only.
+
 Needs the git binary on PATH.`
 
 const migrateExample = `  export GITLAB_SRC_URL=https://gitlab-old.example.com GITLAB_SRC_TOKEN=...
@@ -133,6 +143,8 @@ type migration struct {
 	env              migrateEnv
 	opts             migrateOptions
 	rows             [][]any
+	jsonIDs          bool
+	projectRow       int
 	srcProj          *gitlab.Project
 	dstProj          *gitlab.Project // nil until it exists
 	fresh            bool
@@ -143,7 +155,21 @@ type migration struct {
 }
 
 func (m *migration) row(object, name, action, detail string) {
-	m.rows = append(m.rows, []any{object, name, action, detail})
+	row := []any{object, name, action, detail}
+	if m.jsonIDs {
+		row = append(row, nil, nil)
+	}
+	m.rows = append(m.rows, row)
+}
+
+func (m *migration) mapIDs(index, src, dst int) {
+	if !m.jsonIDs {
+		return
+	}
+	m.rows[index][4] = src
+	if dst > 0 {
+		m.rows[index][5] = dst
+	}
 }
 
 // gap reports required work that was not done, which makes the run partial.
@@ -193,14 +219,18 @@ func (m *migration) act(verb string) string {
 // runProjectMigrate plans every ref before the first write, so a conflict stops
 // the run with nothing written and --dry-run shows the same plan.
 func runProjectMigrate(ctx context.Context, env migrateEnv, o *output.Options, opts migrateOptions, w io.Writer) error {
-	if err := o.CheckColumns(migrateColumns...); err != nil {
+	cols := migrateColumns
+	if o.Format == output.FormatJSON {
+		cols = append(slices.Clone(cols), "SourceID", "DestinationID")
+	}
+	if err := o.CheckColumns(cols...); err != nil {
 		return err
 	}
 	if opts.dstNamespace == "" {
 		opts.dstNamespace = opts.namespace
 	}
 	opts.dryRun = opts.dryRun || opts.verify
-	m := &migration{env: env, opts: opts}
+	m := &migration{env: env, opts: opts, jsonIDs: o.Format == output.FormatJSON}
 	err := m.run(ctx)
 	if m.mirror != "" {
 		_ = os.RemoveAll(filepath.Dir(m.mirror))
@@ -221,7 +251,7 @@ func runProjectMigrate(ctx context.Context, env migrateEnv, o *output.Options, o
 		err = &outcome.PartialError{Count: len(m.gaps)}
 	}
 	if len(m.rows) > 0 {
-		if werr := o.WriteList(w, output.Table{Columns: migrateColumns, Rows: m.rows}); werr != nil && err == nil {
+		if werr := o.WriteList(w, output.Table{Columns: cols, Rows: m.rows}); werr != nil && err == nil {
 			err = werr
 		}
 	}
@@ -257,6 +287,8 @@ func (m *migration) run(ctx context.Context) error {
 		return fmt.Errorf("destination project %s: %w", dstPath, err)
 	}
 
+	m.projectRow = len(m.rows) - 1
+	m.mapIDs(m.projectRow, sp.ID, m.dstID())
 	if m.opts.verify {
 		m.verifyProjectSettings()
 	}
@@ -473,6 +505,7 @@ func (m *migration) createProject(ctx context.Context, namespaceID int, dstPath 
 		return err
 	}
 	m.complete("project")
+	m.mapIDs(m.projectRow, m.srcProj.ID, p.ID)
 	return m.snapshotProtections(ctx)
 }
 

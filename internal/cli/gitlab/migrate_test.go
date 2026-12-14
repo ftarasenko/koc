@@ -82,7 +82,10 @@ func client(t *testing.T, s *gitlabtest.Server) *gitlab.Client {
 	return c
 }
 
-type migrateRow struct{ Object, Name, Action, Detail string }
+type migrateRow struct {
+	Object, Name, Action, Detail string
+	SourceID, DestinationID      int
+}
 
 func migrate(t *testing.T, src, dst *gitlabtest.Server, opts migrateOptions) ([]migrateRow, error) {
 	t.Helper()
@@ -159,6 +162,15 @@ func TestMigrate_NewProject(t *testing.T) {
 	if dp == nil {
 		t.Fatal("destination project was not created")
 	}
+	checkMapping := func(rows []migrateRow) {
+		t.Helper()
+		proj := find(rows, "project", "project_k/deployments/region-a")
+		schedule := find(rows, "schedule", "nightly (0 3 * * *)")
+		if proj == nil || proj.SourceID != sp.ID || proj.DestinationID != dp.ID || schedule == nil || schedule.SourceID != sp.Schedules[0].ID || schedule.DestinationID != dp.Schedules[0].ID {
+			t.Fatalf("ID mapping: project=%+v schedule=%+v", proj, schedule)
+		}
+	}
+	checkMapping(rows)
 	for _, ref := range []string{"refs/heads/master", "refs/heads/customer/tuning", "refs/tags/ks2026.1"} {
 		if got, want := dst.Ref(dp, ref), src.Ref(sp, ref); got != want || got == "" {
 			t.Errorf("%s: destination %q, source %q", ref, got, want)
@@ -226,6 +238,7 @@ func TestMigrate_NewProject(t *testing.T) {
 	if after := writes(dst); after != before {
 		t.Errorf("second run wrote %d request(s): %v", after-before, dst.Requests)
 	}
+	checkMapping(rows)
 	wantAction(t, rows, "project", "project_k/deployments/region-a", "exists")
 	wantAction(t, rows, "branch", "master", "up to date")
 	wantAction(t, rows, "variable", "PLAIN", "up to date")
@@ -478,5 +491,33 @@ func TestMigrate_LFS(t *testing.T) {
 	}
 	if rows, err = migrate(t, src, dst, migrateOptions{verify: true}); err != nil || len(rows) != 0 {
 		t.Fatalf("verify after the move: err %v, rows %v", err, rows)
+	}
+}
+
+func TestInheritedVariableGaps(t *testing.T) {
+	src, _ := seedSource(t)
+	dst := seedDestination(t)
+	if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	src.InstanceVariables = []gitlab.Variable{{Key: "INSTANCE", Value: strp("never-log-this")}, {Key: "PLAIN"}}
+	src.GroupVariables = map[string][]gitlab.Variable{
+		"project_k":             {{Key: "OUTER"}, {Key: "INSTANCE"}},
+		"project_k/deployments": {{Key: "SCOPED", EnvironmentScope: "other"}, {Key: "INNER"}},
+	}
+	dst.GroupVariables = map[string][]gitlab.Variable{"project_k": {{Key: "INNER"}}}
+	before := writes(dst)
+	rows, err := migrate(t, src, dst, migrateOptions{verify: true})
+	var partial *outcome.PartialError
+	if !errors.As(err, &partial) || len(rows) != 3 || writes(dst) != before {
+		t.Fatalf("err=%v rows=%v", err, rows)
+	}
+	for _, key := range []string{"OUTER", "INSTANCE", "SCOPED [other]"} {
+		wantAction(t, rows, "inherited variable", key, "not copied")
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Detail, "never-log-this") {
+			t.Fatal("exposed variable value")
+		}
 	}
 }

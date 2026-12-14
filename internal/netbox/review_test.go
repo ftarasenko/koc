@@ -101,3 +101,38 @@ func TestAmbiguousDestinationBlocksDependents(t *testing.T) {
 		t.Fatalf("dependent was not blocked: %v", got)
 	}
 }
+
+func TestUnassignedIPScope(t *testing.T) {
+	for _, mode := range []string{"tenant", "vrf", "duplicate", "other interface"} {
+		t.Run(mode, func(t *testing.T) {
+			src, dst := region(0, "1500"), region(100, "1500")
+			ip := dst.snap["ipam/ip-addresses"][0]
+			delete(ip, "assigned_object_type")
+			delete(ip, "assigned_object_id")
+			want := ActionCreate
+			switch mode {
+			case "tenant":
+				ip["tenant"] = ref(dst.snap["tenancy/tenants"][0])
+			case "vrf":
+				ip["vrf"] = ref(dst.add("ipam/vrfs", Object{"name": "other", "rd": "65535:1"}))
+			case "duplicate":
+				dst.add("ipam/ip-addresses", Object{"address": ip["address"]})
+				want = ActionAmbiguous
+			case "other interface":
+				ip["assigned_object_type"] = "dcim.interface"
+				ip["assigned_object_id"] = dst.add("dcim/interfaces", Object{"name": "eth1", "device": ref(dst.snap["dcim/devices"][0])})["id"]
+			}
+			got := actions(plan(t, "4.3.5", "4.6.0", src.snap, dst.snap))["ipam/ip-addresses 192.0.2.10/24"]
+			if got.Action != want {
+				t.Fatalf("got %+v, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestWriteFailureValidation(t *testing.T) {
+	msg := writeFailure(&APIError{Status: http.StatusBadRequest, Message: `{"address":["Duplicate IP address found."],"password":["sensitive"],"detail":["https://example.com/?token=sensitive"]}`})
+	if !strings.Contains(msg, "address: Duplicate IP address found.") || strings.Contains(msg, "sensitive") {
+		t.Fatal(msg)
+	}
+}

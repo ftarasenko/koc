@@ -25,14 +25,16 @@ relation between the objects.
 Objects are matched by natural keys (a site by its slug, an interface by its
 device and name, an IP address by its VRF, address and assignment), so a run
 against a destination that already holds part of the data plans only the rest.
+An assigned IP can reuse a unique unassigned copy in the same VRF and tenant.
 References are compared through the keys of what they point at, never by ID.
 
 Not moved: users, groups, permissions and tokens; webhooks, event rules and
 remote data sources (they point at the source's surroundings); per-user state
 such as bookmarks and notifications; the change log and jobs.
 
-The source must be NetBox 4.3. Writes require a NetBox 4.6 destination
-with ETag support. Dry-run and verification also accept NetBox 4.3.
+Sources can run NetBox 4.3 or 4.6 and newer. Writes require NetBox 4.6 or
+newer with ETag support. Dry-run and verification also accept 4.3 to 4.3.
+Newer sources use the 4.6 model registry. Unknown endpoints stop the migration.
 
 Objects are written in dependency order; references that close a cycle
 (primary IPs, a virtual chassis master, references in custom fields) are set in

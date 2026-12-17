@@ -303,34 +303,7 @@ func (m *migration) schedules(ctx context.Context) error {
 }
 
 func (m *migration) matchSchedules(ctx context.Context, src []gitlab.Schedule, have map[string][]gitlab.Schedule) error {
-	// A source with more variables picks first, and takes the destination with
-	// the fewest extra ones, so a plainer source does not use up a wider match.
-	order := make([]int, len(src))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return len(src[b].Variables) - len(src[a].Variables) })
-	matched := map[int]gitlab.Schedule{}
-	for _, i := range order {
-		s := src[i]
-		k := scheduleKey(s)
-		active := func(d gitlab.Schedule) bool {
-			if m.opts.activateSchedules {
-				return gitlab.SameSchedule(s, d, s.Active)
-			}
-			return gitlab.SameSchedule(s, d, d.Active)
-		}
-		best := -1
-		for j, d := range have[k] {
-			if active(d) && (best < 0 || len(d.Variables) < len(have[k][best].Variables)) {
-				best = j
-			}
-		}
-		if best >= 0 {
-			matched[i] = have[k][best]
-			have[k] = slices.Delete(have[k], best, best+1)
-		}
-	}
+	matched := m.closestSchedules(src, have)
 	pending := map[string][]gitlab.Schedule{}
 	for i, s := range src {
 		k := scheduleKey(s)
@@ -360,6 +333,37 @@ func (m *migration) matchSchedules(ctx context.Context, src []gitlab.Schedule, h
 		}
 	}
 	return nil
+}
+
+// closestSchedules pairs each source schedule, by its index, with a destination
+// one. A source with more variables picks first and takes the destination with
+// the fewest extra ones, so a plainer source does not use up a wider match.
+func (m *migration) closestSchedules(src []gitlab.Schedule, have map[string][]gitlab.Schedule) map[int]gitlab.Schedule {
+	order := make([]int, len(src))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return len(src[b].Variables) - len(src[a].Variables) })
+	matched := map[int]gitlab.Schedule{}
+	for _, i := range order {
+		s := src[i]
+		k := scheduleKey(s)
+		best := -1
+		for j, d := range have[k] {
+			active := d.Active
+			if m.opts.activateSchedules {
+				active = s.Active
+			}
+			if gitlab.SameSchedule(s, d, active) && (best < 0 || len(d.Variables) < len(have[k][best].Variables)) {
+				best = j
+			}
+		}
+		if best >= 0 {
+			matched[i] = have[k][best]
+			have[k] = slices.Delete(have[k], best, best+1)
+		}
+	}
+	return matched
 }
 
 func (m *migration) syncSchedule(ctx context.Context, s, existing gitlab.Schedule, exists bool) error {

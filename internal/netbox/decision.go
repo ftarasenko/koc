@@ -46,37 +46,13 @@ func (p *planner) matcher(m *Model, src, dst []Object) *modelMatcher {
 func (x *modelMatcher) matchUnassignedIPs(src, dst []Object) {
 	scope := *x.model
 	scope.Key = []string{"vrf", "!address", "tenant"}
-	// Exact matches come first: their destination belongs to that source.
-	exact := map[string]bool{}
-	for _, o := range src {
-		if full, ok := x.p.src.key(x.model, o); ok {
-			for _, d := range x.byKey[full] {
-				exact[idString(d["id"])] = true
-			}
-		}
-	}
 	count := map[string]int{}
-	available := map[string][]Object{}
-	claimed := map[string]bool{}
 	for _, o := range src {
 		if k, ok := x.p.src.key(&scope, o); ok {
 			count[k]++
 		}
 	}
-	for _, o := range dst {
-		if !isEmpty(o["assigned_object_type"]) || !isEmpty(o["assigned_object_id"]) {
-			continue
-		}
-		k, ok := x.p.dst.key(&scope, o)
-		if !ok {
-			continue
-		}
-		if exact[idString(o["id"])] {
-			claimed[k] = true
-			continue
-		}
-		available[k] = append(available[k], o)
-	}
+	available, claimed := x.unassignedPool(&scope, src, dst)
 	for _, o := range src {
 		if isEmpty(o["assigned_object_type"]) || isEmpty(o["assigned_object_id"]) {
 			continue
@@ -96,6 +72,34 @@ func (x *modelMatcher) matchUnassignedIPs(src, dst []Object) {
 			x.p.unresolved[id] = "multiple source addresses could claim the same unassigned IP"
 		}
 	}
+}
+
+// unassignedPool groups the unassigned destination IPs by the scope key. An
+// IP that an exact match already took is claimed, not available.
+func (x *modelMatcher) unassignedPool(scope *Model, src, dst []Object) (available map[string][]Object, claimed map[string]bool) {
+	exact := map[string]bool{}
+	for _, o := range src {
+		if full, ok := x.p.src.key(x.model, o); ok {
+			for _, d := range x.byKey[full] {
+				exact[idString(d["id"])] = true
+			}
+		}
+	}
+	available, claimed = map[string][]Object{}, map[string]bool{}
+	for _, o := range dst {
+		if !isEmpty(o["assigned_object_type"]) || !isEmpty(o["assigned_object_id"]) {
+			continue
+		}
+		k, ok := x.p.dst.key(scope, o)
+		switch {
+		case !ok:
+		case exact[idString(o["id"])]:
+			claimed[k] = true
+		default:
+			available[k] = append(available[k], o)
+		}
+	}
+	return available, claimed
 }
 
 func (x *modelMatcher) decide(o Object, fields []Field) decision {

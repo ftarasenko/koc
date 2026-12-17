@@ -335,35 +335,67 @@ func (m *migration) matchSchedules(ctx context.Context, src []gitlab.Schedule, h
 	return nil
 }
 
-// closestSchedules pairs each source schedule, by its index, with a destination
-// one. A source with more variables picks first and takes the destination with
-// the fewest extra ones, so a plainer source does not use up a wider match.
+// closestSchedules pairs source schedules, by index, with destination ones. It
+// pairs as many as it can, so a schedule that fits only one destination is not
+// left out by another that fits several; among equal pairings a source takes the
+// destination with the fewest extra variables. The paired ones leave have.
 func (m *migration) closestSchedules(src []gitlab.Schedule, have map[string][]gitlab.Schedule) map[int]gitlab.Schedule {
-	order := make([]int, len(src))
-	for i := range order {
-		order[i] = i
+	byKey := map[string][]int{}
+	for i, s := range src {
+		byKey[scheduleKey(s)] = append(byKey[scheduleKey(s)], i)
 	}
-	slices.SortStableFunc(order, func(a, b int) int { return len(src[b].Variables) - len(src[a].Variables) })
 	matched := map[int]gitlab.Schedule{}
-	for _, i := range order {
-		s := src[i]
-		k := scheduleKey(s)
-		best := -1
-		for j, d := range have[k] {
-			active := d.Active
-			if m.opts.activateSchedules {
-				active = s.Active
+	for k, group := range byKey {
+		dst := have[k]
+		order := slices.Clone(group)
+		slices.SortStableFunc(order, func(a, b int) int { return len(src[b].Variables) - len(src[a].Variables) })
+		fits := map[int][]int{}
+		for _, i := range order {
+			for j, d := range dst {
+				if gitlab.SameSchedule(src[i], d, m.wantActive(src[i], d)) {
+					fits[i] = append(fits[i], j)
+				}
 			}
-			if gitlab.SameSchedule(s, d, active) && (best < 0 || len(d.Variables) < len(have[k][best].Variables)) {
-				best = j
+			slices.SortStableFunc(fits[i], func(a, b int) int { return len(dst[a].Variables) - len(dst[b].Variables) })
+		}
+		owner := map[int]int{} // destination index -> source index
+		for _, i := range order {
+			augment(i, fits, owner, map[int]bool{})
+		}
+		var left []gitlab.Schedule
+		for j, d := range dst {
+			if i, ok := owner[j]; ok {
+				matched[i] = d
+			} else {
+				left = append(left, d)
 			}
 		}
-		if best >= 0 {
-			matched[i] = have[k][best]
-			have[k] = slices.Delete(have[k], best, best+1)
-		}
+		have[k] = left
 	}
 	return matched
+}
+
+func (m *migration) wantActive(s, d gitlab.Schedule) bool {
+	if m.opts.activateSchedules {
+		return s.Active
+	}
+	return d.Active
+}
+
+// augment finds a destination for source i, moving an earlier pairing when that
+// frees one (the augmenting path of a bipartite matching).
+func augment(i int, fits map[int][]int, owner map[int]int, seen map[int]bool) bool {
+	for _, j := range fits[i] {
+		if seen[j] {
+			continue
+		}
+		seen[j] = true
+		if prev, ok := owner[j]; !ok || augment(prev, fits, owner, seen) {
+			owner[j] = i
+			return true
+		}
+	}
+	return false
 }
 
 func (m *migration) syncSchedule(ctx context.Context, s, existing gitlab.Schedule, exists bool) error {

@@ -220,3 +220,30 @@ func TestSchedulesMatchTheClosestDestination(t *testing.T) {
 		}
 	}
 }
+
+// Sources {A} and {B} against destinations {A,C,D} and {A,B}: each has one
+// partner, whatever the order, so nothing is rewritten.
+func TestSchedulesPairWhenOneChoiceIsForced(t *testing.T) {
+	v := func(keys ...string) []gitlab.ScheduleVariable {
+		var out []gitlab.ScheduleVariable
+		for _, k := range keys {
+			out = append(out, gitlab.ScheduleVariable{Key: k, Value: "1"})
+		}
+		return out
+	}
+	sa := gitlab.Schedule{ID: 1, Description: "nightly", Variables: v("A")}
+	sb := gitlab.Schedule{ID: 2, Description: "nightly", Variables: v("B")}
+	d1 := gitlab.Schedule{ID: 11, Description: "nightly", Variables: v("A", "C", "D")}
+	d2 := gitlab.Schedule{ID: 12, Description: "nightly", Variables: v("A", "B")}
+	for _, src := range [][]gitlab.Schedule{{sa, sb}, {sb, sa}} {
+		for _, dst := range [][]gitlab.Schedule{{d1, d2}, {d2, d1}} {
+			m := migration{opts: migrateOptions{dryRun: true}}
+			if err := m.matchSchedules(t.Context(), src, map[string][]gitlab.Schedule{scheduleKey(sa): slices.Clone(dst)}); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.gaps) != 0 || len(m.rows) != 2 || m.rows[0][2] != "up to date" || m.rows[1][2] != "up to date" {
+				t.Fatalf("src %v dst %v: %v", src, dst, m.rows)
+			}
+		}
+	}
+}

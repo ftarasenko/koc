@@ -57,7 +57,7 @@ func secretBearing(m *Model) bool {
 	case "extras/config-contexts", "extras/config-templates", "extras/export-templates":
 		return true
 	}
-	return slices.ContainsFunc(m.Fields, func(f Field) bool { return secretName.MatchString(f.Name) })
+	return slices.ContainsFunc(m.Fields, func(f Field) bool { return secretName.MatchString(f.Name) || secretText.MatchString(f.Name) })
 }
 
 // writeFailure explains a rejected write. For an endpoint that carries

@@ -140,11 +140,13 @@ func writeFailureFor(t *testing.T, endpoint, body string) string {
 func TestWriteFailureNeverEchoesSecrets(t *testing.T) {
 	const secret = "hunter2"
 	cases := map[string]string{
-		"wireless/wireless-lans":  `{"auth_psk":["Ensure this value has at least 8 characters: hunter2."]}`,
-		"wireless/wireless-links": `{"auth_psk":["hunter2 is not valid"],"non_field_errors":["Invalid key hunter2"]}`,
-		"ipam/fhrp-groups":        `{"auth_key":["\"hunter2\" is too short"],"detail":["bad hunter2"]}`,
-		"vpn/ike-policies":        `{"preshared_key":["hunter2"],"non_field_errors":["PSK hunter2 rejected"]}`,
-		"dcim/sites":              `{"auth_psk":["hunter2"],"preshared_key":["hunter2"],"auth_key":["hunter2"]}`,
+		"wireless/wireless-lans":          `{"auth_psk":["Ensure this value has at least 8 characters: hunter2."]}`,
+		"wireless/wireless-links":         `{"auth_psk":["hunter2 is not valid"],"non_field_errors":["Invalid key hunter2"]}`,
+		"ipam/fhrp-groups":                `{"auth_key":["\"hunter2\" is too short"],"detail":["bad hunter2"]}`,
+		"vpn/ike-policies":                `{"preshared_key":["hunter2"],"non_field_errors":["PSK hunter2 rejected"]}`,
+		"dcim/devices":                    `{"non_field_errors":["Invalid data: hunter2"],"local_context_data":["hunter2"]}`,
+		"virtualization/virtual-machines": `{"non_field_errors":["bad hunter2"]}`,
+		"dcim/sites":                      `{"auth_psk":["hunter2"],"preshared_key":["hunter2"],"auth_key":["hunter2"]}`,
 	}
 	for ep, body := range cases {
 		msg := writeFailureFor(t, ep, body)

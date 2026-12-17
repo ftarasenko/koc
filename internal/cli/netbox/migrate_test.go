@@ -279,3 +279,21 @@ func TestModernSourceAssignsExistingIP(t *testing.T) {
 		t.Fatalf("verify=%v err=%v", rows, err)
 	}
 }
+
+func TestMigrateListsOwnerMembersAsNotMoved(t *testing.T) {
+	src, dst := netboxtest.New(t, "4.6.0"), netboxtest.New(t, "4.6.0")
+	src.Add("users/owners", netbox.Object{"name": "ops", "users": []any{}, "user_groups": []any{}})
+	rows, err := run(t, src, dst, migrateOptions{dryRun: true, state: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r["Endpoint"] == "users/owners" {
+			if note, _ := r["Note"].(string); !strings.Contains(note, "not moved: users, user_groups") {
+				t.Errorf("owners row %v", r)
+			}
+			return
+		}
+	}
+	t.Fatalf("no owners row in %v", rows)
+}

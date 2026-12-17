@@ -591,7 +591,7 @@ func (a *applier) selfOrder(m *Model, objs []Object) []Object {
 func (a *applier) result(reg *Registry, src Snapshot, srcCounts map[string]int) *Plan {
 	plan := &Plan{}
 	for _, m := range reg.Models {
-		s := Summary{Endpoint: m.Endpoint, Source: len(src[m.Endpoint]), Skip: m.Skip}
+		s := Summary{Endpoint: m.Endpoint, Source: len(src[m.Endpoint]), Skip: m.Skip, NotMoved: memberships[m.Endpoint]}
 		if m.Skip != "" {
 			s.Source = srcCounts[m.Endpoint]
 			plan.Summaries = append(plan.Summaries, s)

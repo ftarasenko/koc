@@ -99,6 +99,14 @@ var dropped = map[string][]string{
 	"extras/config-contexts":  {"data_source", "data_file", "auto_sync_enabled"},
 	"extras/config-templates": {"data_source", "data_file", "auto_sync_enabled"},
 	"extras/export-templates": {"data_source", "data_file", "auto_sync_enabled"},
+	// Members are users and groups, which the destination owns.
+	"users/owners": {"users", "user_groups"},
+}
+
+// memberships are dropped fields that name users or user groups, which are not
+// moved; a run lists them as not moved so nobody expects them on the destination.
+var memberships = map[string][]string{
+	"users/owners": {"users", "user_groups"},
 }
 
 // files are fields NetBox stores as an uploaded file and returns as its URL.

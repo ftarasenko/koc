@@ -46,6 +46,8 @@ type Summary struct {
 	Failed          int
 	DestinationOnly int
 	Skip            string
+	// NotMoved names the fields of this endpoint that are not moved (members).
+	NotMoved []string
 }
 
 // Plan is the comparison of a source snapshot with the destination's.
@@ -440,7 +442,7 @@ func BuildPlan(reg *Registry, srcVersion, dstVersion string, src, dst Snapshot, 
 	p.resolveSources(src, fields)
 	plan := &Plan{}
 	for _, m := range reg.Models {
-		s := Summary{Endpoint: m.Endpoint, Source: len(src[m.Endpoint]), Skip: m.Skip}
+		s := Summary{Endpoint: m.Endpoint, Source: len(src[m.Endpoint]), Skip: m.Skip, NotMoved: memberships[m.Endpoint]}
 		if m.Skip != "" {
 			s.Source = srcCounts[m.Endpoint]
 			plan.Summaries = append(plan.Summaries, s)

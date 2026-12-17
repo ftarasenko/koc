@@ -174,7 +174,16 @@ func TestPlanMissingTarget(t *testing.T) {
 
 // A compared field that points at an endpoint koc does not move could never be written.
 func TestNoComparedFieldTargetsSkippedModel(t *testing.T) {
-	reg, _ := NewRegistry("4.3")
+	for _, v := range []string{"4.3", "4.6"} {
+		t.Run(v, func(t *testing.T) { noFieldTargetsSkipped(t, v) })
+	}
+}
+
+func noFieldTargetsSkipped(t *testing.T, version string) {
+	reg, err := NewRegistry(version)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, m := range reg.Models {
 		if m.Skip != "" {
 			continue

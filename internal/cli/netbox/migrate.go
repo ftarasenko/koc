@@ -310,6 +310,12 @@ func summaryRows(p *netbox.Plan) [][]any {
 		if s.FromTemplate > 0 && s.Failed == 0 {
 			note = fmt.Sprintf("%d of the creates come with their parent from type templates", s.FromTemplate)
 		}
+		if len(s.NotMoved) > 0 && s.Source > 0 {
+			if note != "" {
+				note += "; "
+			}
+			note += "not moved: " + strings.Join(s.NotMoved, ", ")
+		}
 		rows = append(rows, []any{s.Endpoint, s.Source, s.Create, s.Update, s.Same, s.Unmatched, s.Failed, s.DestinationOnly, note})
 	}
 	return rows

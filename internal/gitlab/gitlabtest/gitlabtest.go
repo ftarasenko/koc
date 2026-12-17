@@ -87,7 +87,7 @@ func New(t testing.TB, version string) *Server {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available")
 	}
-	backend, err := exec.CommandContext(t.Context(), gitPath(), "--exec-path").Output()
+	backend, err := exec.CommandContext(t.Context(), gitPath(), "--exec-path").Output() //nolint:gosec // G204: the resolved git binary, a fixed argument
 	if err != nil {
 		t.Skipf("git http-backend unavailable: %v", err)
 	}

@@ -160,6 +160,9 @@ func (m *migration) row(object, name, action, detail string) {
 		row = append(row, nil, nil)
 	}
 	m.rows = append(m.rows, row)
+	if object == "project" && m.srcProj != nil {
+		m.mapIDs(len(m.rows)-1, m.srcProj.ID, m.dstID())
+	}
 }
 
 func (m *migration) mapIDs(index, src, dst int) {

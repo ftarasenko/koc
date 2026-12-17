@@ -548,3 +548,33 @@ func TestInheritedScopedVariableNotHiddenByWildcard(t *testing.T) {
 		}
 	}
 }
+
+// Every project row in JSON carries both IDs, also the one for a default
+// branch that differs.
+func TestProjectRowsCarryIDs(t *testing.T) {
+	src, sp := seedSource(t)
+	dst := seedDestination(t)
+	if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	dp := dst.Project("project_k/deployments/region-a")
+	dp.DefaultBranch = "elsewhere"
+	rows, err := migrate(t, src, dst, migrateOptions{verify: true})
+	var partial *outcome.PartialError
+	if !errors.As(err, &partial) {
+		t.Fatalf("err=%v rows=%v", err, rows)
+	}
+	seen := 0
+	for _, row := range rows {
+		if row.Object != "project" {
+			continue
+		}
+		seen++
+		if row.SourceID != sp.ID || row.DestinationID != dp.ID {
+			t.Errorf("project row without its IDs: %+v", row)
+		}
+	}
+	if seen == 0 {
+		t.Fatalf("no project row: %v", rows)
+	}
+}

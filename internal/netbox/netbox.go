@@ -40,7 +40,30 @@ func (e *APIError) Error() string {
 var validationField = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 var sensitiveValidation = regexp.MustCompile(`(?i)(token|secret|password|credential|private.key|authorization|bearer|://|signature|api.key|[a-zA-Z0-9_+/=-]{32,})`)
 
-func writeFailure(err error) string {
+// secretName marks fields that hold a secret; secretText also marks free-form
+// fields that can carry one. An endpoint with a secretName field hides all its text.
+var (
+	secretName = regexp.MustCompile(`(?i)(psk|key|secret|password|passphrase|token|community|credential)`)
+	secretText = regexp.MustCompile(`(?i)(local_context_data|template_code|^data$)`)
+)
+
+// secretBearing reports whether an endpoint's rejection text must stay hidden:
+// it has a secret field, or it stores free-form text that can hold one.
+func secretBearing(m *Model) bool {
+	if m == nil {
+		return false
+	}
+	switch m.Endpoint {
+	case "extras/config-contexts", "extras/config-templates", "extras/export-templates":
+		return true
+	}
+	return slices.ContainsFunc(m.Fields, func(f Field) bool { return secretName.MatchString(f.Name) })
+}
+
+// writeFailure explains a rejected write. For an endpoint that carries
+// secrets, and for a secret field anywhere, only field names and the status
+// are shown: NetBox's text may echo the value, in a field or a general message.
+func writeFailure(m *Model, err error) string {
 	var api *APIError
 	if !errors.As(err, &api) || api.Status != http.StatusBadRequest {
 		return err.Error()
@@ -49,9 +72,17 @@ func writeFailure(err error) string {
 	if json.Unmarshal([]byte(api.Message), &fields) != nil {
 		return err.Error()
 	}
-	var details []string
+	hideText := secretBearing(m)
+	var details, names []string
 	for _, field := range slices.Sorted(maps.Keys(fields)) {
-		if !validationField.MatchString(field) || sensitiveValidation.MatchString(field) {
+		if !validationField.MatchString(field) || len(field) >= 32 {
+			continue
+		}
+		if hideText || secretName.MatchString(field) || secretText.MatchString(field) {
+			names = append(names, field)
+			continue
+		}
+		if sensitiveValidation.MatchString(field) {
 			continue
 		}
 		messages, _ := fields[field].([]any)
@@ -68,6 +99,9 @@ func writeFailure(err error) string {
 		if len(details) == 3 {
 			break
 		}
+	}
+	if len(names) > 0 {
+		details = append(details, "rejected fields: "+strings.Join(names, ", "))
 	}
 	if len(details) == 0 {
 		return err.Error()

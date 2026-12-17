@@ -1,7 +1,9 @@
 package netbox
 
 import (
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +119,46 @@ func TestPopulatedOwnerIsPlaced(t *testing.T) {
 		if s.Endpoint == "users/owners" && len(s.NotMoved) != 2 {
 			t.Fatalf("owner members not listed as not moved: %+v", s)
 		}
+	}
+}
+
+func writeFailureFor(t *testing.T, endpoint, body string) string {
+	t.Helper()
+	reg, err := NewRegistry("4.6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := reg.Model(endpoint)
+	if m == nil {
+		t.Fatalf("no model %s", endpoint)
+	}
+	return writeFailure(m, &APIError{Method: "POST", Path: "/api/" + endpoint + "/", Status: http.StatusBadRequest, Message: body})
+}
+
+// A rejected secret never reaches the report, however short and wherever the
+// server echoes it: only the field names and the status are printed.
+func TestWriteFailureNeverEchoesSecrets(t *testing.T) {
+	const secret = "hunter2"
+	cases := map[string]string{
+		"wireless/wireless-lans":  `{"auth_psk":["Ensure this value has at least 8 characters: hunter2."]}`,
+		"wireless/wireless-links": `{"auth_psk":["hunter2 is not valid"],"non_field_errors":["Invalid key hunter2"]}`,
+		"ipam/fhrp-groups":        `{"auth_key":["\"hunter2\" is too short"],"detail":["bad hunter2"]}`,
+		"vpn/ike-policies":        `{"preshared_key":["hunter2"],"non_field_errors":["PSK hunter2 rejected"]}`,
+		"dcim/sites":              `{"auth_psk":["hunter2"],"preshared_key":["hunter2"],"auth_key":["hunter2"]}`,
+	}
+	for ep, body := range cases {
+		msg := writeFailureFor(t, ep, body)
+		if strings.Contains(msg, secret) || strings.Contains(msg, "is not valid") || strings.Contains(msg, "non_field_errors:") {
+			t.Errorf("%s leaks: %s", ep, msg)
+		}
+		if !strings.Contains(msg, "HTTP 400") {
+			t.Errorf("%s lost the status: %s", ep, msg)
+		}
+	}
+	if msg := writeFailureFor(t, "wireless/wireless-lans", `{"auth_psk":["x"],"ssid":["y"]}`); !strings.Contains(msg, "auth_psk") || !strings.Contains(msg, "ssid") {
+		t.Errorf("field names missing: %s", msg)
+	}
+	if msg := writeFailureFor(t, "dcim/sites", `{"name":["site with this name already exists."]}`); !strings.Contains(msg, "name: site with this name already exists.") {
+		t.Errorf("an ordinary endpoint lost its text: %s", msg)
 	}
 }

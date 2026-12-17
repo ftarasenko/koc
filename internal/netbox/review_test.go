@@ -131,7 +131,7 @@ func TestUnassignedIPScope(t *testing.T) {
 }
 
 func TestWriteFailureValidation(t *testing.T) {
-	msg := writeFailure(&APIError{Status: http.StatusBadRequest, Message: `{"address":["Duplicate IP address found."],"password":["sensitive"],"detail":["https://example.com/?token=sensitive"]}`})
+	msg := writeFailure(nil, &APIError{Status: http.StatusBadRequest, Message: `{"address":["Duplicate IP address found."],"password":["sensitive"],"detail":["https://example.com/?token=sensitive"]}`})
 	if !strings.Contains(msg, "address: Duplicate IP address found.") || strings.Contains(msg, "sensitive") {
 		t.Fatal(msg)
 	}

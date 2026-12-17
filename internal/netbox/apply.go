@@ -176,7 +176,7 @@ func (a *applier) place(ctx context.Context, m *Model, fields []Field, matcher *
 			matcher.added(d.Key, created)
 		}
 		if err != nil {
-			a.record(m, o, ActionFailed, writeFailure(err))
+			a.record(m, o, ActionFailed, writeFailure(m, err))
 			return
 		}
 		a.record(m, o, ActionCreated, "")
@@ -286,7 +286,7 @@ func (a *applier) update(ctx context.Context, m *Model, fields []Field, o, d Obj
 	}
 	ctx, err := a.dstC.unchangedContext(ctx, m.Endpoint, d)
 	if err != nil {
-		a.record(m, o, ActionFailed, writeFailure(err))
+		a.record(m, o, ActionFailed, writeFailure(m, err))
 		return
 	}
 	body, err := a.body(m, o, diff, false, lenient)
@@ -308,7 +308,7 @@ func (a *applier) update(ctx context.Context, m *Model, fields []Field, o, d Obj
 		a.dst.byID[m.Endpoint][idString(got["id"])] = got
 	}
 	if err != nil {
-		a.record(m, o, ActionFailed, writeFailure(err))
+		a.record(m, o, ActionFailed, writeFailure(m, err))
 		return
 	}
 	a.record(m, o, ActionUpdated, strings.Join(diff, ", "))

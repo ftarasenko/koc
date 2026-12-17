@@ -111,7 +111,7 @@ func (m *migration) inheritedVariables(ctx context.Context, src []gitlab.Variabl
 	gaps := map[string]bool{}
 	for _, v := range inherited {
 		name := varName(gitlab.Variable{Key: v.Key, EnvironmentScope: v.EnvironmentScope})
-		if !visible[name] && !visible[v.Key] {
+		if !visible[name] {
 			gaps[name] = true
 		}
 	}

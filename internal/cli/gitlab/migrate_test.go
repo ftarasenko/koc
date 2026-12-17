@@ -521,3 +521,30 @@ func TestInheritedVariableGaps(t *testing.T) {
 		}
 	}
 }
+
+// A wildcard variable on the destination does not stand in for a source
+// variable scoped to an environment.
+func TestInheritedScopedVariableNotHiddenByWildcard(t *testing.T) {
+	src, _ := seedSource(t)
+	dst := seedDestination(t)
+	if _, err := migrate(t, src, dst, migrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	src.GroupVariables = map[string][]gitlab.Variable{
+		"project_k": {{Key: "DEPLOY", EnvironmentScope: "production"}, {Key: "COVERED", EnvironmentScope: "production"}},
+	}
+	dst.GroupVariables = map[string][]gitlab.Variable{
+		"project_k": {{Key: "DEPLOY"}, {Key: "COVERED", EnvironmentScope: "production"}},
+	}
+	rows, err := migrate(t, src, dst, migrateOptions{verify: true})
+	var partial *outcome.PartialError
+	if !errors.As(err, &partial) {
+		t.Fatalf("err=%v rows=%v", err, rows)
+	}
+	wantAction(t, rows, "inherited variable", "DEPLOY [production]", "not copied")
+	for _, row := range rows {
+		if row.Name == "COVERED [production]" {
+			t.Fatalf("a covered override is reported: %v", row)
+		}
+	}
+}

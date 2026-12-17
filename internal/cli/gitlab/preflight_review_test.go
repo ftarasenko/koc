@@ -247,3 +247,37 @@ func TestSchedulesPairWhenOneChoiceIsForced(t *testing.T) {
 		}
 	}
 }
+
+// Sources {A,B} and {A} against {A,B}, {A,C,D} and {A,B,E,F}: the exact pair
+// stays, the plain source takes the free destination with fewer extras, and
+// the remaining pool is the widest one.
+func TestSchedulesPairWithTheFewestExtras(t *testing.T) {
+	v := func(keys ...string) []gitlab.ScheduleVariable {
+		var out []gitlab.ScheduleVariable
+		for _, k := range keys {
+			out = append(out, gitlab.ScheduleVariable{Key: k, Value: "1"})
+		}
+		return out
+	}
+	ab := gitlab.Schedule{ID: 1, Description: "nightly", Variables: v("A", "B")}
+	a := gitlab.Schedule{ID: 2, Description: "nightly", Variables: v("A")}
+	dAB := gitlab.Schedule{ID: 11, Description: "nightly", Variables: v("A", "B")}
+	dACD := gitlab.Schedule{ID: 12, Description: "nightly", Variables: v("A", "C", "D")}
+	dABEF := gitlab.Schedule{ID: 13, Description: "nightly", Variables: v("A", "B", "E", "F")}
+	for _, src := range [][]gitlab.Schedule{{ab, a}, {a, ab}} {
+		for _, dst := range [][]gitlab.Schedule{{dAB, dACD, dABEF}, {dABEF, dACD, dAB}, {dACD, dABEF, dAB}} {
+			have := map[string][]gitlab.Schedule{scheduleKey(ab): slices.Clone(dst)}
+			m := migration{opts: migrateOptions{dryRun: true}}
+			got := m.closestSchedules(src, have)
+			for i, s := range src {
+				want := map[int]int{1: 11, 2: 12}[s.ID]
+				if got[i].ID != want {
+					t.Fatalf("src %v dst %v: source %d got %d, want %d", src, dst, s.ID, got[i].ID, want)
+				}
+			}
+			if left := have[scheduleKey(ab)]; len(left) != 1 || left[0].ID != 13 {
+				t.Fatalf("src %v dst %v: left %v", src, dst, left)
+			}
+		}
+	}
+}

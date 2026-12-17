@@ -1146,7 +1146,12 @@ func newServerEvacuateCommand(a *auth.Options, o *output.Options) *cobra.Command
 	cmd := &cobra.Command{
 		Use:   "evacuate <server>",
 		Short: "Evacuate a server from a failed host to another host",
-		Args:  cobra.ExactArgs(1),
+		Long: `Evacuate a server from a failed host. Fence the source host first.
+Compute API 2.95 and later leaves the server stopped on the destination.
+Earlier versions preserve its power state. This command returns when Nova
+accepts the request. To restore previously ACTIVE servers automatically,
+use "compute host evacuate" with --restore-power-state and selection filters.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Validate(); err != nil {
 				return err

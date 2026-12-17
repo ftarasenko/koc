@@ -800,6 +800,33 @@ place with the elapsed time and the server currently moving; anywhere else, one
 line per state change. Progress goes to **stderr** and the result table to
 stdout, so `-f json` stays parseable.
 
+Both verbs select all projects on the source host by default. Combine
+`--name` (Nova regular expression), `--project` (name or ID) and `--status`
+(initial status) to narrow the selection before `--max-servers` applies.
+Use a project ID if several domains have projects with the same name.
+
+**Recovering running servers after a failure.** Fence the source host first.
+[Compute API 2.95 and later](https://docs.openstack.org/api-ref/compute/#evacuate-server-evacuate-action)
+leaves evacuated servers stopped. Earlier versions preserve their power state.
+To recover only running servers whose names contain `web` or `api`, preview
+the selection and then run the same command without `--dry-run`.
+
+```sh
+koc compute host evacuate "$host" --name 'web|api' --status ACTIVE \
+    --restore-power-state --parallel 4 --dry-run
+koc compute host evacuate "$host" --name 'web|api' --status ACTIVE \
+    --restore-power-state --parallel 4
+```
+
+Each invocation selects servers afresh. During execution, koc follows each
+selected UUID to a different host and waits for its task to clear.
+`--restore-power-state` implies `--wait`. It starts a server only if it was
+`ACTIVE` at discovery and arrived `SHUTOFF`, then verifies `ACTIVE` with no
+pending task. It never issues a start for servers initially in `SHUTOFF` or
+`ERROR`. The per-server timeout covers both phases. The table shows the initial
+`Status` and the outcome in `Detail`. With `--wait` alone, a successful
+evacuation can still end in `SHUTOFF`.
+
 Shared flags: `--dry-run` (what would move), `--target-host` (pin the
 destination), `--max-servers` (cap how many move), `--parallel` (how many at
 once), `--wait` (follow each server off the host rather than returning once nova
@@ -807,12 +834,11 @@ accepts the request). **Both exit non-zero if any server fails** — the table's
 `Detail` column carries nova's reason for each.
 
 A cold migration does not finish on its own: nova parks each server in
-`VERIFY_RESIZE` awaiting a confirm. `--cold` confirms as it goes, so the host is
-actually empty when it returns; `--confirm=false` leaves them pending for `koc
-server resize --confirm`/`--revert`. Confirming means waiting, so `--cold`
-implies `--wait`. On a cloud that sets nova's `resize_confirm_window`, nova may
-confirm a server first — that is reported as `auto-confirmed by nova`, not
-treated as an error.
+`VERIFY_RESIZE` awaiting a confirm. By default, `--cold` implies `--wait` and
+confirms each selected migration. Use `--confirm=false` to leave migrations
+pending for `koc server resize --confirm` or `koc server resize --revert`.
+On a cloud that sets Nova's `resize_confirm_window`, Nova may confirm a
+migration first. koc reports this as `auto-confirmed by nova`.
 
 These cover `nova host-evacuate-live`, `host-servers-migrate` and
 `host-evacuate`; `openstack` has no equivalent for any of them. See

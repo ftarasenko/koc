@@ -157,10 +157,10 @@ func TestComputeServicesAndHosts(t *testing.T) {
 	// drain plans the host's servers without moving them (serial tests run
 	// before the parallel server suites, so there are none yet); evacuate
 	// refuses a host whose service is up and points at drain instead.
-	if drain := r.ok(t, "compute", "host", "drain", host, "--dry-run"); !strings.Contains(drain, "ID") {
+	if drain := r.ok(t, "compute", "host", "drain", host, "--name", "^koc-ft-", "--status", "ACTIVE", "--dry-run"); !strings.Contains(drain, "ID") {
 		t.Errorf("compute host drain --dry-run printed no plan: %s", drain)
 	}
-	if msg := r.fails(t, "compute", "host", "evacuate", host, "--dry-run"); !strings.Contains(msg, "drain") {
+	if msg := r.fails(t, "compute", "host", "evacuate", host, "--restore-power-state", "--dry-run"); !strings.Contains(msg, "drain") {
 		t.Errorf("compute host evacuate of an up host: %q, want a pointer to drain", msg)
 	}
 

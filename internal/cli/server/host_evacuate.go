@@ -28,6 +28,7 @@ type hostEvacuateFlags struct {
 	hostDrainFlags
 	targetHost        string
 	preserveEphemeral bool
+	restorePowerState bool
 	force             bool
 }
 
@@ -35,26 +36,27 @@ func newComputeHostEvacuateCommand(a *auth.Options, o *output.Options) *cobra.Co
 	f := &hostEvacuateFlags{}
 	cmd := &cobra.Command{
 		Use:   "evacuate <host>",
-		Short: "Rebuild every server of a failed compute host on other hosts",
+		Short: "Rebuild selected servers from a failed compute host on other hosts",
 		Long: strings.TrimSpace(`
-Evacuate every server nova places on <host> — rebuilding each one on another
-host — after the host itself has failed.
+Evacuate servers from <host> after it has failed. Fence the source host first.
+Nova requires its nova-compute service to be DOWN. For maintenance on a live
+host use "compute host drain" or "compute host drain --cold".
 
-This is not the maintenance drain. Nova requires the source host's nova-compute
-service to be DOWN and rejects the evacuation of a server whose host is still
-up, so for a host you are about to take down deliberately use "compute host
-drain" (no downtime) or "compute host drain --cold" (with downtime) instead. koc checks the service state once, before posting anything, rather
-than collecting the same refusal for every server on the host.
+By default, select every server on the host across all projects. Narrow the
+selection with --name, --status and --project. Preview it with --dry-run.
+Nova can evacuate ACTIVE, SHUTOFF and ERROR servers. The destination rebuilds
+each server from its image or boot volume. Data on inaccessible local
+ephemeral disks is lost.
 
-An evacuated server is rebuilt from its image or boot volume on the destination:
-anything on an ephemeral disk that the destination cannot reach is lost unless
-the cloud puts it on shared storage. ACTIVE, SHUTOFF and ERROR servers can be
-evacuated; a server that was stopped is still stopped afterwards. The command
-exits non-zero if any evacuation fails.
+Compute API 2.95 and later leaves evacuated servers stopped. Earlier versions
+preserve their power state. --wait alone only verifies the move.
+--restore-power-state implies --wait and starts a server only if it was
+ACTIVE and settled SHUTOFF on a different host. It then verifies ACTIVE.
+The per-server --wait-timeout covers both phases. Any failure exits non-zero.
 
 --force skips the scheduler's verification of --target-host. Nova removed it at
 microversion 2.68, so it only reaches clouds negotiating 2.29 to 2.67.`),
-		Args: cobra.ExactArgs(1),
+		Args: hostArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Validate(); err != nil {
 				return err
@@ -66,11 +68,10 @@ microversion 2.68, so it only reaches clouds negotiating 2.29 to 2.67.`),
 				return fmt.Errorf("--force has no effect without --target-host")
 			}
 			ctx := cmd.Context()
-			client, err := newComputeClient(ctx, a)
+			client, err := f.newHostClient(ctx, a)
 			if err != nil {
 				return err
 			}
-			f.pinMicroversion = a.ComputeAPIVersionPinnable()
 			progress := cmd.ErrOrStderr()
 			mode, err := evacuateDrainMode(client, f, progress)
 			if err != nil {
@@ -81,9 +82,11 @@ microversion 2.68, so it only reaches clouds negotiating 2.29 to 2.67.`),
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&f.targetHost, "target-host", "",
-		"evacuate every server to this host (omit to let the scheduler choose per server)")
+		"evacuate selected servers to this host (omit to let the scheduler choose per server)")
 	fl.BoolVar(&f.preserveEphemeral, "preserve-ephemeral", false,
 		"KeyStack: preserve the ephemeral partition during evacuation")
+	fl.BoolVar(&f.restorePowerState, "restore-power-state", false,
+		"start previously ACTIVE servers if they arrive SHUTOFF and verify ACTIVE (implies --wait)")
 	fl.BoolVar(&f.force, "force", false,
 		"skip the scheduler's verification of --target-host (compute API 2.29 to 2.67)")
 	registerHostDrainFlags(cmd, &f.hostDrainFlags, "evacuated")
@@ -95,7 +98,7 @@ func evacuateDrainMode(client *gophercloud.ServiceClient, f *hostEvacuateFlags, 
 	if err != nil {
 		return nil, err
 	}
-	return &drainMode{
+	mode := &drainMode{
 		name:      "evacuation",
 		pastTense: "evacuated",
 		eligible:  evacuable,
@@ -104,7 +107,38 @@ func evacuateDrainMode(client *gophercloud.ServiceClient, f *hostEvacuateFlags, 
 		},
 		precheck: requireComputeServiceDown,
 		action:   map[string]any{"evacuate": action},
-	}, nil
+	}
+	if f.restorePowerState {
+		f.wait = true
+		// A move can succeed even when a subsequent start fails.
+		mode.pastTense = "completed"
+		mode.planDetail = func(status string) string {
+			if statusIn(status, "ACTIVE") {
+				return "start if SHUTOFF"
+			}
+			return ""
+		}
+		mode.finish = restoreEvacuatedPower
+	}
+	return mode, nil
+}
+
+// Nova 2.95+ leaves evacuated servers stopped. Older clouds may already
+// have restored power. Only act on the UUID and initial state in the plan.
+func restoreEvacuatedPower(ctx context.Context, client *gophercloud.ServiceClient, server *drainResult, status string) (string, error) {
+	if !statusIn(server.status, "ACTIVE") || statusIn(status, "ACTIVE") {
+		return "status " + status, nil
+	}
+	if !statusIn(status, "SHUTOFF") {
+		return "", fmt.Errorf("evacuated but cannot restore power from status %s", status)
+	}
+	if err := computeapi.StartServer(ctx, client, server.id); err != nil {
+		return "", fmt.Errorf("evacuated but start failed: %s", drainError(err))
+	}
+	if err := computeapi.WaitForServerStatus(ctx, client, server.id, []string{"ACTIVE"}, statusPollInterval); err != nil {
+		return "", fmt.Errorf("evacuated but could not verify ACTIVE after start: %s", drainError(err))
+	}
+	return "started (status ACTIVE)", nil
 }
 
 // writerTo names the writer the body builder warns through. It exists so the

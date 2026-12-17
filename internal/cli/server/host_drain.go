@@ -97,10 +97,11 @@ func newComputeHostDrainCommand(a *auth.Options, o *output.Options) *cobra.Comma
 	f := &hostDrainVerbFlags{}
 	cmd := &cobra.Command{
 		Use:   "drain <host>",
-		Short: "Migrate every server off a compute host (live by default; --cold for a cold migration)",
+		Short: "Migrate selected servers off a compute host (live by default; --cold for a cold migration)",
 		Long: strings.TrimSpace(`
-Migrate every server nova places on <host> to other hosts, so the host can be
-taken down for maintenance.
+Migrate servers from <host> to other hosts for maintenance. By default this
+selects every server across all projects. Narrow the selection with --name,
+--status and --project. Preview it with --dry-run.
 
 By default each server is live-migrated, which does not interrupt the guest.
 --cold shuts each one down, moves it and starts it again, for the cases a live
@@ -119,15 +120,15 @@ any migration fails.
 
 A cold migration does not finish on its own: nova leaves the server in
 VERIFY_RESIZE awaiting a confirm or a revert. --cold confirms each server once
-it lands, so the host is actually empty when the command returns;
---confirm=false leaves them pending, to be confirmed with "koc server resize
---confirm" or undone with --revert. Confirming means waiting, so --cold implies
+it lands. Use --confirm=false to leave migrations pending for "koc server
+resize --confirm" or "koc server resize --revert". Confirming means waiting,
+so --cold with confirmation implies
 --wait. A cloud with nova's resize_confirm_window set may confirm a server
 before koc gets to it; that is reported, not treated as an error.
 
 Without --wait a live drain returns as soon as nova has accepted every
 migration, which is not the same as the host being empty.`),
-		Args: cobra.ExactArgs(1),
+		Args: hostArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Validate(); err != nil {
 				return err
@@ -141,11 +142,10 @@ migration, which is not the same as the host being empty.`),
 				f.wait = true
 			}
 			ctx := cmd.Context()
-			client, err := newComputeClient(ctx, a)
+			client, err := f.newHostClient(ctx, a)
 			if err != nil {
 				return err
 			}
-			f.pinMicroversion = a.ComputeAPIVersionPinnable()
 			progress := cmd.ErrOrStderr()
 			mode, err := drainModeFor(client, f, progress)
 			if err != nil {
@@ -158,7 +158,7 @@ migration, which is not the same as the host being empty.`),
 	fl.BoolVar(&f.cold, "cold", false,
 		"cold-migrate instead of live-migrating: each server is shut down, moved and started again")
 	fl.StringVar(&f.targetHost, "target-host", "",
-		"move every server to this host (omit to let the scheduler choose per server; --cold needs nova 2.56 or later)")
+		"move selected servers to this host (omit to let the scheduler choose per server; --cold needs nova 2.56 or later)")
 	fl.BoolVar(&f.blockMigration, "block-migration", false, "force a block migration (copy local disks)")
 	fl.BoolVar(&f.sharedMigration, "shared-migration", false, "force a shared-storage migration (no disk copy)")
 	fl.BoolVar(&f.diskOverCommit, "disk-overcommit", false,
@@ -281,11 +281,11 @@ func requireComputeServiceUp(ctx context.Context, client *gophercloud.ServiceCli
 // already confirmed it" an ordinary outcome rather than a failure — both when
 // it happened before the status read, and when it happens between that read and
 // this POST.
-func confirmColdMigration(ctx context.Context, client *gophercloud.ServiceClient, id, status string) (string, error) {
+func confirmColdMigration(ctx context.Context, client *gophercloud.ServiceClient, server *drainResult, status string) (string, error) {
 	if !statusIn(status, "VERIFY_RESIZE") {
 		return "auto-confirmed by nova (status " + status + ")", nil
 	}
-	auto, err := computeapi.ConfirmMigration(ctx, client, id)
+	auto, err := computeapi.ConfirmMigration(ctx, client, server.id)
 	switch {
 	case err != nil:
 		return "", relabel(err, "confirming the migration")

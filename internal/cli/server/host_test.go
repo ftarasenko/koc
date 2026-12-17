@@ -418,7 +418,9 @@ func TestAwaitServerLeft(t *testing.T) {
 	})
 
 	client := computeClient(fakeServer, "latest")
-	status, err := awaitServerLeft(context.Background(), client, "web-1", idWeb1, "cmp-1", "ACTIVE", time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	status, err := awaitServerLeft(ctx, client, "web-1", idWeb1, "cmp-1", "ACTIVE")
 	if err != nil {
 		t.Fatalf("awaitServerLeft: %v", err)
 	}
@@ -444,7 +446,9 @@ func TestAwaitServerLeft_Error(t *testing.T) {
 	})
 
 	client := computeClient(fakeServer, "latest")
-	_, err := awaitServerLeft(context.Background(), client, "web-1", idWeb1, "cmp-1", "ACTIVE", time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_, err := awaitServerLeft(ctx, client, "web-1", idWeb1, "cmp-1", "ACTIVE")
 	if err == nil {
 		t.Fatal("ERROR must be terminal")
 	}

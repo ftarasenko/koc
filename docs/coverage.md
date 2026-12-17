@@ -374,6 +374,11 @@ wrong costs one message rather than one refusal per server. The upstream
 spellings are not accepted, since novaclient's CLI is not what a `koc` script
 would have been written against.
 
+Both host commands support `--name`, `--project` and `--status` filters before
+`--max-servers`. The koc-specific `compute host evacuate --restore-power-state`
+implies `--wait` and starts only previously ACTIVE servers that arrive SHUTOFF
+on another host. These flags add no command leaves.
+
 One deviation was **removed** rather than documented: `koc loadbalancer quota
 unset` used to take no flags and clear all seven quotas, which is upstream's
 `quota reset`, not its `quota unset`. It now takes the seven upstream boolean

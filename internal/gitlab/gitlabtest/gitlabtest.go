@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -86,7 +87,7 @@ func New(t testing.TB, version string) *Server {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available")
 	}
-	backend, err := exec.CommandContext(t.Context(), "git", "--exec-path").Output()
+	backend, err := exec.CommandContext(t.Context(), gitPath(), "--exec-path").Output()
 	if err != nil {
 		t.Skipf("git http-backend unavailable: %v", err)
 	}
@@ -154,9 +155,15 @@ func (s *Server) byPath(fullPath string) *Project {
 	return nil
 }
 
+// safeName is what a project path may hold in the fake: no separator, no traversal.
+var safeName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
 func (s *Server) createProject(namespace, name, path string, attrs map[string]any) (*Project, error) {
 	if _, ok := s.ns[namespace]; !ok {
 		return nil, fmt.Errorf("no namespace %s", namespace)
+	}
+	if !safeName.MatchString(path) || path == "." || path == ".." {
+		return nil, fmt.Errorf("bad project path %q", path)
 	}
 	p := &Project{ID: s.id(), Name: name, Path: path, Namespace: namespace, Attrs: map[string]any{"visibility": "private", "repository_access_level": "enabled"}}
 	for k, v := range attrs {
@@ -197,7 +204,7 @@ func (s *Server) SetAtomicPush(p *Project, enabled bool) {
 
 // gitCmd is the one place the fake starts git; its arguments come from tests.
 func gitCmd(args ...string) *exec.Cmd {
-	return exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // G204: fixed binary, arguments built by the fake
+	return exec.CommandContext(context.Background(), gitPath(), args...) //nolint:gosec // G204: the resolved git binary, arguments built by the fake
 }
 
 // git runs a git command in a project's bare repository.

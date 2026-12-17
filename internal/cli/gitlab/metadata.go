@@ -497,7 +497,7 @@ func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
 	}
 	u, err := m.env.dst.UserByUsername(ctx, mem.Username)
 	switch {
-	case err != nil && ctx.Err() != nil:
+	case ctx.Err() != nil:
 		return ctx.Err()
 	case err != nil:
 		return fmt.Errorf("member %s lookup: %w", mem.Username, err)
@@ -509,10 +509,11 @@ func (m *migration) addMember(ctx context.Context, mem gitlab.Member) error {
 		return nil
 	}
 	if !m.opts.dryRun {
-		if err := m.env.dst.AddMember(ctx, m.dstID(), u.ID, mem.AccessLevel, mem.ExpiresAt); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
+		err := m.env.dst.AddMember(ctx, m.dstID(), u.ID, mem.AccessLevel, mem.ExpiresAt)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
 			return fmt.Errorf("member %s: %w", mem.Username, err)
 		}
 	}

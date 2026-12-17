@@ -303,24 +303,44 @@ func (m *migration) schedules(ctx context.Context) error {
 }
 
 func (m *migration) matchSchedules(ctx context.Context, src []gitlab.Schedule, have map[string][]gitlab.Schedule) error {
-	pending := map[string][]gitlab.Schedule{}
-	for _, s := range src {
+	// A source with more variables picks first, and takes the destination with
+	// the fewest extra ones, so a plainer source does not use up a wider match.
+	order := make([]int, len(src))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return len(src[b].Variables) - len(src[a].Variables) })
+	matched := map[int]gitlab.Schedule{}
+	for _, i := range order {
+		s := src[i]
 		k := scheduleKey(s)
-		matches := have[k]
-		i := slices.IndexFunc(matches, func(d gitlab.Schedule) bool {
-			active := d.Active
+		active := func(d gitlab.Schedule) bool {
 			if m.opts.activateSchedules {
-				active = s.Active
+				return gitlab.SameSchedule(s, d, s.Active)
 			}
-			return gitlab.SameSchedule(s, d, active)
-		})
-		if i < 0 {
+			return gitlab.SameSchedule(s, d, d.Active)
+		}
+		best := -1
+		for j, d := range have[k] {
+			if active(d) && (best < 0 || len(d.Variables) < len(have[k][best].Variables)) {
+				best = j
+			}
+		}
+		if best >= 0 {
+			matched[i] = have[k][best]
+			have[k] = slices.Delete(have[k], best, best+1)
+		}
+	}
+	pending := map[string][]gitlab.Schedule{}
+	for i, s := range src {
+		k := scheduleKey(s)
+		d, ok := matched[i]
+		if !ok {
 			pending[k] = append(pending[k], s)
 			continue
 		}
 		m.row("schedule", s.Description+" ("+s.Cron+")", "up to date", "")
-		m.mapIDs(len(m.rows)-1, s.ID, matches[i].ID)
-		have[k] = slices.Delete(matches, i, i+1)
+		m.mapIDs(len(m.rows)-1, s.ID, d.ID)
 	}
 	for _, k := range sortedKeys(pending) {
 		group, matches := pending[k], have[k]

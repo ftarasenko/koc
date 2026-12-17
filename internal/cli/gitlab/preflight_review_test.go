@@ -200,3 +200,23 @@ func TestMovedProjectRejectedBeforeReuse(t *testing.T) {
 		t.Fatalf("accepted moved project: %v", err)
 	}
 }
+
+// A source schedule takes the destination schedule that fits it best, so a
+// destination with extra variables is not used up by a plainer source.
+func TestSchedulesMatchTheClosestDestination(t *testing.T) {
+	plain := gitlab.Schedule{ID: 1, Description: "nightly", Variables: []gitlab.ScheduleVariable{{Key: "mode", Value: "one"}}}
+	wide := gitlab.Schedule{ID: 2, Description: "nightly", Variables: []gitlab.ScheduleVariable{{Key: "mode", Value: "one"}, {Key: "extra", Value: "x"}}}
+	destPlain, destWide := plain, wide
+	destPlain.ID, destWide.ID = 11, 12
+	for _, src := range [][]gitlab.Schedule{{plain, wide}, {wide, plain}} {
+		for _, dst := range [][]gitlab.Schedule{{destWide, destPlain}, {destPlain, destWide}} {
+			m := migration{opts: migrateOptions{dryRun: true}}
+			if err := m.matchSchedules(t.Context(), src, map[string][]gitlab.Schedule{scheduleKey(plain): slices.Clone(dst)}); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.gaps) != 0 || len(m.rows) != 2 || m.rows[0][2] != "up to date" || m.rows[1][2] != "up to date" {
+				t.Fatalf("src %v dst %v: %v", src, dst, m.rows)
+			}
+		}
+	}
+}

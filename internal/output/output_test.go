@@ -881,3 +881,14 @@ func TestCheckColumns_SortColumn(t *testing.T) {
 		t.Errorf("CheckColumns: %v", err)
 	}
 }
+
+func TestYAMLNestedNumbers(t *testing.T) {
+	var b bytes.Buffer
+	value := map[string]any{"items": []any{map[string]any{"count": json.Number("9007199254740993"), "ratio": json.Number("1.125")}}}
+	if err := writeYAML(&b, []map[string]any{value}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "count: 9007199254740993") || !strings.Contains(b.String(), "ratio: 1.125") {
+		t.Fatal(b.String())
+	}
+}

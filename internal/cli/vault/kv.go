@@ -45,6 +45,7 @@ func NewCommand(a *auth.Options, o *output.Options) *cobra.Command {
 		Long:  vaultLong,
 	}
 	cmd.AddCommand(newKVCommand(a, o))
+	cmd.AddCommand(newRegionCommand(a, o))
 	return cmd
 }
 
@@ -76,7 +77,11 @@ paths of one Vault needs no extra flags. Point it elsewhere with the
 
 Only secret data is copied — KV v2 custom_metadata, version history and
 delete_version_after are not, so the result is a copy of the current values, not
-a replica. Secret values are never printed (use "vault kv get" for that).`
+a replica. Secret values are never printed (use "vault kv get" for that).
+
+--verify checks a finished copy: it writes nothing, lists each secret that is
+missing on the destination or whose data differs (naming the keys, not the
+values), and exits non-zero if there is one.`
 
 func newKVCopyCommand(a *auth.Options, o *output.Options) *cobra.Command {
 	f := &copyFlags{}
@@ -113,6 +118,7 @@ func newKVCopyCommand(a *auth.Options, o *output.Options) *cobra.Command {
 	fl.BoolVarP(&f.recursive, "recursive", "r", false, "copy every secret under the source path")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "report what would be copied without writing")
 	fl.BoolVar(&f.skipExisting, "skip-existing", false, "leave destination secrets that already exist untouched")
+	fl.BoolVar(&f.verify, "verify", false, "write nothing; list the secrets whose destination data differs and fail if there are any")
 	fl.IntVar(&f.srcVersion, "src-version", 0, "copy this source secret version instead of the latest (single secret only)")
 	src.addTo(fl)
 	return cmd

@@ -14,11 +14,13 @@ import (
 	"github.com/ftarasenko/koc/internal/cli/compute"
 	"github.com/ftarasenko/koc/internal/cli/crossservice"
 	"github.com/ftarasenko/koc/internal/cli/dns"
+	gitlabcli "github.com/ftarasenko/koc/internal/cli/gitlab"
 	"github.com/ftarasenko/koc/internal/cli/identity"
 	"github.com/ftarasenko/koc/internal/cli/image"
 	"github.com/ftarasenko/koc/internal/cli/keymanager"
 	"github.com/ftarasenko/koc/internal/cli/keyvrm"
 	"github.com/ftarasenko/koc/internal/cli/loadbalancer"
+	netboxcli "github.com/ftarasenko/koc/internal/cli/netbox"
 	"github.com/ftarasenko/koc/internal/cli/network"
 	"github.com/ftarasenko/koc/internal/cli/placement"
 	"github.com/ftarasenko/koc/internal/cli/quota"
@@ -108,6 +110,8 @@ func NewRootCommand(version string) *cobra.Command {
 	root.AddCommand(loadbalancer.NewCommand(authOpts, outOpts))
 	root.AddCommand(s3cli.NewCommand(authOpts, outOpts))
 	root.AddCommand(vaultcli.NewCommand(authOpts, outOpts))
+	root.AddCommand(gitlabcli.NewCommand(authOpts, outOpts))
+	root.AddCommand(netboxcli.NewCommand(authOpts, outOpts))
 	root.AddCommand(server.NewCommands(authOpts, outOpts)...)
 	root.AddCommand(compute.NewCommand(authOpts, outOpts)...)
 	root.AddCommand(identity.NewCommand(authOpts, outOpts)...)

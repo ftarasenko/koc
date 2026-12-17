@@ -47,12 +47,14 @@ func TestContract(t *testing.T) {
 			wantStatus: 404, wantBody: `{"errors":[]}`},
 		{name: "read soft-deleted latest", method: "GET", path: "/v1/secret_v2/data/gone", token: "root",
 			wantStatus: 404, wantBody: `"data":null`},
+		{name: "read destroyed version", method: "GET", path: "/v1/secret_v2/data/destroyed", token: "root", wantStatus: 404, wantBody: `"destroyed":true`},
+		{name: "conditional write with stale version", method: "POST", path: "/v1/secret_v2/data/a/b", token: "root", body: `{"data":{"k":"stale"},"options":{"cas":1}}`, wantStatus: 400, wantBody: `{"errors":["check-and-set parameter did not match the current version"]}`},
 		{name: "metadata of existing secret", method: "GET", path: "/v1/secret_v2/metadata/a/b", token: "root",
 			wantStatus: 200, wantBody: `"current_version":2`},
 		{name: "metadata of missing secret", method: "GET", path: "/v1/secret_v2/metadata/nope", token: "root",
 			wantStatus: 404, wantBody: `{"errors":[]}`},
 		{name: "list root, folder keeps its slash", method: "GET", path: "/v1/secret_v2/metadata/?list=true", token: "root",
-			wantStatus: 200, wantBody: `"keys":["a/","gone"]`},
+			wantStatus: 200, wantBody: `"keys":["a/","destroyed","gone"]`},
 		{name: "LIST verb", method: "LIST", path: "/v1/secret_v2/metadata/a", token: "root",
 			wantStatus: 200, wantBody: `"keys":["b"]`},
 		{name: "list with trailing slash", method: "GET", path: "/v1/secret_v2/metadata/a/?list=true", token: "root",
@@ -83,6 +85,10 @@ func TestContract(t *testing.T) {
 			wantStatus: 404, wantBody: `{"errors":["no handler for route \"nosuch/data/x\". route entry not found."]}`},
 		{name: "kv v1 mount through the v2 data API", method: "GET", path: "/v1/kv1/data/x", token: "root",
 			wantStatus: 404, wantBody: `{"errors":[]}`},
+		{name: "pki CA certificate needs no token", method: "GET", path: "/v1/pki/cert/ca",
+			wantStatus: 200, wantBody: `"certificate":"-----BEGIN CERTIFICATE-----`},
+		{name: "unknown mount without a token", method: "GET", path: "/v1/nosuch/cert/ca",
+			wantStatus: 403, wantBody: `{"errors":["permission denied"]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, err := http.NewRequestWithContext(t.Context(), tc.method, addr+tc.path, strings.NewReader(tc.body))
@@ -137,11 +143,14 @@ func contractTarget(t *testing.T) string {
 		seedReal(t, strings.TrimRight(addr, "/"))
 		return strings.TrimRight(addr, "/")
 	}
-	s := vaulttest.New(t, vaulttest.WithKVv1Mount("kv1"), vaulttest.WithNamespace("team"))
+	s := vaulttest.New(t, vaulttest.WithKVv1Mount("kv1"), vaulttest.WithNamespace("team"),
+		vaulttest.WithPKIMount("pki", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
 	s.Put("", "secret_v2", "a/b", map[string]any{"k": "v1"})
 	s.Put("", "secret_v2", "a/b", map[string]any{"k": "v2"})
 	s.Put("", "secret_v2", "gone", map[string]any{"k": "x"})
 	s.SoftDelete("", "secret_v2", "gone")
+	s.Put("", "secret_v2", "destroyed", map[string]any{"k": "x"})
+	s.Destroy("", "secret_v2", "destroyed")
 	s.AddAppRole("role-1", "secret-1", vaulttest.ReadOnly)
 	s.AddToken("reader", vaulttest.ReadOnly)
 	return s.URL
@@ -176,10 +185,14 @@ func seedReal(t *testing.T, addr string) {
 		call(ns, "POST", "/v1/sys/mounts/secret_v2", `{"type":"kv","options":{"version":"2"}}`, false)
 	}
 	call("", "POST", "/v1/sys/mounts/kv1", `{"type":"kv","options":{"version":"1"}}`, false)
+	call("", "POST", "/v1/sys/mounts/pki", `{"type":"pki"}`, false)
+	call("", "POST", "/v1/pki/root/generate/internal", `{"common_name":"example.com"}`, false)
 	call("", "POST", "/v1/secret_v2/data/a/b", `{"data":{"k":"v1"}}`, true)
 	call("", "POST", "/v1/secret_v2/data/a/b", `{"data":{"k":"v2"}}`, true)
 	call("", "POST", "/v1/secret_v2/data/gone", `{"data":{"k":"x"}}`, true)
 	call("", "DELETE", "/v1/secret_v2/data/gone", ``, true)
+	call("", "POST", "/v1/secret_v2/data/destroyed", `{"data":{"k":"x"}}`, true)
+	call("", "POST", "/v1/secret_v2/destroy/destroyed", `{"versions":[1]}`, true)
 	call("", "PUT", "/v1/sys/policies/acl/koc-read", `{"policy":"path \"secret_v2/*\" { capabilities = [\"read\", \"list\"] }"}`, true)
 	call("", "POST", "/v1/sys/auth/approle", `{"type":"approle"}`, false)
 	call("", "POST", "/v1/auth/approle/role/koc", `{"token_policies":"koc-read"}`, true)

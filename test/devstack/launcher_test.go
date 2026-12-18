@@ -281,6 +281,36 @@ func TestParameters(t *testing.T) {
 	lacks(t, "forced", r.conf, "LIBVIRT_TYPE=qemu")
 }
 
+// --tls adds devstack's tls-proxy and, with swift, an https s3token that trusts
+// devstack's CA; without it nothing about TLS is written.
+func TestTLS(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	base := []string{"--series", "2025.1", "--features", "core", "--host-ip", "192.0.2.10"}
+	r := must(t, f.dryRun(t, scriptPath(t), opts{args: append([]string{"--tls"}, base...)}))
+	contains(t, "tls", r.conf, "enable_service tls-proxy", "HOST_IP=192.0.2.10", "auth_url = https://$SERVICE_HOST/identity", "cafile = $SSL_BUNDLE_FILE")
+	lacks(t, "tls", r.conf, "auth_url = http://")
+
+	// The environment twin.
+	r = must(t, f.dryRun(t, scriptPath(t), opts{args: base, env: []string{"TLS_PROXY=true"}}))
+	contains(t, "tls env", r.conf, "enable_service tls-proxy")
+
+	// Off: nothing is written, and the swift filter stays on http.
+	for name, o := range map[string]opts{
+		"default": {args: base},
+		"false":   {args: base, env: []string{"TLS_PROXY=false"}},
+	} {
+		r = must(t, f.dryRun(t, scriptPath(t), o))
+		lacks(t, name, r.conf, "tls-proxy", "cafile", "SSL_BUNDLE_FILE")
+		contains(t, name, r.conf, "auth_url = http://$SERVICE_HOST/identity")
+	}
+
+	// Without swift there is no s3token section to point at https.
+	r = must(t, f.dryRun(t, scriptPath(t), opts{args: []string{"--tls", "--series", "2025.1", "--features", "core,-swift"}}))
+	contains(t, "tls no swift", r.conf, "enable_service tls-proxy")
+	lacks(t, "tls no swift", r.conf, "s3token", "cafile")
+}
+
 func TestPasswordsAndSecrets(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -337,6 +367,7 @@ func TestRejectedInput(t *testing.T) {
 		"bad volume size":         {opts{args: []string{"--series", "2025.1", "--volume-size", "10 G"}}, "invalid --volume-size"},
 		"bad pip index":           {opts{args: []string{"--series", "2025.1", "--pip-index", "ftp://x/y"}}, "invalid --pip-index"},
 		"bad git base":            {opts{args: []string{"--series", "2025.1", "--git-base", "https://h/$(id)"}}, "invalid --git-base"},
+		"bad tls proxy":           {opts{args: []string{"--series", "2025.1"}, env: []string{"TLS_PROXY=yes"}}, "invalid TLS_PROXY"},
 		"bad libs":                {opts{args: []string{"--series", "2025.1"}, env: []string{"LIBS_FROM_GIT=a;b"}}, "invalid LIBS_FROM_GIT"},
 		"bad libvirt type":        {opts{args: []string{"--series", "2025.1"}, env: []string{"LIBVIRT_TYPE=xen"}}, "invalid LIBVIRT_TYPE"},
 		"password with shell":     {opts{args: []string{"--series", "2025.1"}, env: []string{"DEVSTACK_ADMIN_PASSWORD=a$(id)"}}, "invalid DEVSTACK_ADMIN_PASSWORD"},

@@ -11,7 +11,7 @@
 #       [--features core,net,dns,ironic,keymanager,lb[,-swift][,-bgpvpn][,-taas][,-vpnaas]] \
 #       [--refs-file FILE] [--git-base URL] [--pip-index URL] \
 #       [--public-range CIDR] [--public-interface IF|MAC] [--public-gateway IP] \
-#       [--floating-pool START,END] [--volume-size SIZE] [--host-ip IP] \
+#       [--floating-pool START,END] [--volume-size SIZE] [--host-ip IP] [--tls] \
 #       [--dest DIR] [--log-dir DIR] [--devstack-dir DIR] [--dry-run]
 #
 # Features (keystone + neutron are always on):
@@ -67,6 +67,20 @@
 #                                         (Q_FLOATING_ALLOCATION_POOL)
 #   --volume-size SIZE    VOLUME_SIZE     cinder's backing file (default 10G)
 #   --host-ip IP          HOST_IP         devstack's HOST_IP
+#   --tls                 TLS_PROXY=true  serve every API over https: devstack's
+#                                         own tls-proxy (a private CA made on
+#                                         this host, an Apache TLS front end on
+#                                         443, an https catalog). Off by
+#                                         default; the config is then byte for
+#                                         byte the one written without it. The
+#                                         server certificate names this host and
+#                                         HOST_IP (devstack's SERVICE_HOST), so
+#                                         pass --host-ip as the address the
+#                                         clients use. The CA bundle is
+#                                         <dest>/data/ca-bundle.pem (OS_CACERT in
+#                                         openrc.env, "ca_bundle" in
+#                                         bringup.json); hand it to clients that
+#                                         verify the certificate.
 #                         LIBS_FROM_GIT   libraries installed from git, passed
 #                                         through (comma separated)
 #                         LIBVIRT_TYPE    default: unset (devstack's kvm) when
@@ -137,6 +151,7 @@ FLOATING_POOL=${FLOATING_POOL:-}
 SYSFS_NET=${SYSFS_NET:-/sys/class/net}
 VOLUME_SIZE=${VOLUME_SIZE:-}
 HOST_IP=${HOST_IP:-}
+TLS_PROXY=${TLS_PROXY:-false}
 LIBS_FROM_GIT=${LIBS_FROM_GIT:-}
 LIBVIRT_TYPE=${LIBVIRT_TYPE:-}
 KVM_DEVICE=${KVM_DEVICE:-/dev/kvm}
@@ -229,6 +244,10 @@ while [[ $# -gt 0 ]]; do
             HOST_IP=$2
             shift 2
             ;;
+        --tls)
+            TLS_PROXY=true
+            shift
+            ;;
         --gha)
             GHA=true
             shift
@@ -260,6 +279,7 @@ if [[ -n $PUBLIC_GATEWAY ]]; then need "--public-gateway / PUBLIC_GATEWAY" "$PUB
 if [[ -n $FLOATING_POOL ]]; then need "--floating-pool / FLOATING_POOL" "$FLOATING_POOL" '^[0-9]{1,3}(\.[0-9]{1,3}){3},[0-9]{1,3}(\.[0-9]{1,3}){3}$'; fi
 if [[ -n $VOLUME_SIZE ]]; then need "--volume-size / VOLUME_SIZE" "$VOLUME_SIZE" '^[1-9][0-9]*[KMGT]?$'; fi
 if [[ -n $HOST_IP ]]; then need "--host-ip / HOST_IP" "$HOST_IP" '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; fi
+need "TLS_PROXY" "$TLS_PROXY" '^(true|false)$'
 if [[ -n $LIBS_FROM_GIT ]]; then need "LIBS_FROM_GIT" "$LIBS_FROM_GIT" '^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$'; fi
 if [[ -n $LIBVIRT_TYPE ]]; then need "LIBVIRT_TYPE" "$LIBVIRT_TYPE" '^(kvm|qemu|lxc|parallels)$'; fi
 need "DEVSTACK_ADMIN_PASSWORD" "$ADMIN_PW" "$RE_WORD"
@@ -605,6 +625,14 @@ EOF
 
     # Opt-in inputs; nothing is written for one that is not set.
     if [[ -n $HOST_IP ]]; then echo "HOST_IP=$HOST_IP"; fi
+    if [[ $TLS_PROXY == true ]]; then
+        cat <<EOF
+
+# --tls: devstack's TLS proxy. Its CA signs a certificate for this host and
+# SERVICE_HOST (HOST_IP); the catalog and every service URL become https.
+enable_service tls-proxy
+EOF
+    fi
     if [[ -n $PUBLIC_RANGE ]]; then echo "FLOATING_RANGE=$PUBLIC_RANGE"; fi
     if [[ -n $PUBLIC_GATEWAY ]]; then echo "PUBLIC_NETWORK_GATEWAY=$PUBLIC_GATEWAY"; fi
     if [[ -n $FLOATING_POOL ]]; then echo "Q_FLOATING_ALLOCATION_POOL=start=${FLOATING_POOL%,*},end=${FLOATING_POOL#*,}"; fi
@@ -771,18 +799,22 @@ EOF
         # devstack only writes these credentials from 2026.2, so on older
         # branches every S3 request is a 401. Mirrors devstack 2026.2's
         # lib/swift; older s3token ignores the extra keys.
+        KEYSTONE_SCHEME=http
+        if [[ $TLS_PROXY == true ]]; then KEYSTONE_SCHEME=https; fi
         cat <<EOF
 
 [[post-config|/etc/swift/proxy-server.conf]]
 [filter:s3token]
 auth_type = password
-auth_url = http://\$SERVICE_HOST/identity
+auth_url = $KEYSTONE_SCHEME://\$SERVICE_HOST/identity
 project_name = service
 project_domain_name = Default
 username = swift
 user_domain_name = Default
 password = $SERVICE_PW
 EOF
+        # Under --tls keystone is https with devstack's CA.
+        if [[ $TLS_PROXY == true ]]; then echo "cafile = \$SSL_BUNDLE_FILE"; fi
     fi
     if has_feature lb; then
         cat <<EOF
@@ -981,7 +1013,12 @@ if [[ $RC -eq 0 ]]; then
                 read -r ACCESS
                 read -r SECRET
             } < <(openstack ec2 credentials create -f value -c access -c secret)
-            echo "AWS_ENDPOINT_URL=http://${SERVICE_HOST:-127.0.0.1}:8080"
+            if [[ $TLS_PROXY == true ]]; then
+                echo "AWS_ENDPOINT_URL=https://${SERVICE_HOST:-127.0.0.1}:8080"
+                echo "AWS_CA_BUNDLE=$DEST/data/ca-bundle.pem"
+            else
+                echo "AWS_ENDPOINT_URL=http://${SERVICE_HOST:-127.0.0.1}:8080"
+            fi
             echo "AWS_ACCESS_KEY_ID=$ACCESS"
             echo "AWS_SECRET_ACCESS_KEY=$SECRET"
             echo "AWS_REGION=us-east-1"
@@ -993,6 +1030,8 @@ if [[ $RC -eq 0 ]]; then
     env | grep '^OS_' | sort >"$LOG_DIR/openrc.env"
 fi
 
+CA_BUNDLE=""
+if [[ $TLS_PROXY == true ]]; then CA_BUNDLE=$DEST/data/ca-bundle.pem; fi
 cat >"$LOG_DIR/bringup.json" <<JSON
 {
   "series": "$SERIES",
@@ -1007,6 +1046,8 @@ cat >"$LOG_DIR/bringup.json" <<JSON
   "stack_seconds": $STACK_SECONDS,
   "mem_peak_used_mb": ${MEM_PEAK:-0},
   "disk_delta_mb": $DISK_DELTA,
+  "tls": $TLS_PROXY,
+  "ca_bundle": "$CA_BUNDLE",
   "stack_rc": $RC
 }
 JSON
